@@ -48,7 +48,7 @@ Design: `docs/designs/2026-12-08-real-range-redesign.md`. Local tests prove soft
 
 | Check | Required evidence | Status |
 | --- | --- | --- |
-| Range setup | First launch shows the setup sheet; Save with 30%, 83 L, 80 km, 800 km succeeds (or "Same car?" appears for restored data) | Not supplied |
+| Range setup | First launch shows the setup sheet; Save with 30%, 83 L, 80 km, 800 km succeeds (or "Same car?" appears for restored data) | Owner report, 2026-12-09, 6.7: setup sheet shown, values saved, Home shows a range. Screen values not recorded. |
 | Diagnostics | `profile: CONFIRMED_HERE`; `seed:` counts plausible against the trip list; `screen:` line recorded | Not supplied |
 | Seeded rates | Battery near 1.0–1.14 km per 1%, petrol near 10 L/100 km | Not supplied |
 | Live electric learning | After a 5+ km city drive on battery: electric windows `completed` > 0 and `learned window ids` > 0 | Not supplied |
