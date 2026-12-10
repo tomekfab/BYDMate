@@ -9,6 +9,8 @@ Full releases with APKs: <https://github.com/AndyShaman/BYDMate/releases>.
 ## [Unreleased]
 
 ### Added
+- Home-screen icon “Waze + Pocket Casts”: one tap opens both apps in the split set in Settings → Split screen and saves them as the last pair, so the widget's split tap opens them too. Every tap opens the pair; it never closes the split. To open the pair at car start, add a “BYDMate startup” rule with the “Split screen” action.
+- Native 50/50 split (DiLink 5.0): the pair's second app now opens in the other half by itself. The car's app picker appears only when that app is not installed. Not yet checked in a car.
 - Real range for plug-in hybrids on Home, Stats, the floating widget and the service notification. BYDMate learns how far your car really goes per 1% battery and per litre, for each outside-temperature band, and shows a likely range next to the car's own figure. It starts from your estimates (80 km per battery, 800 km per tank by default), is seeded once from your past trips, and replaces the estimates as you drive.
 - Range setup in Settings: engine start level, tank size and your two estimates, plus "Learned so far", "Reset learning" and a copyable learning diagnostics block. Home asks for it once on first launch.
 - New Home built around the real range, a new Stats tab (car vs reality, range by temperature, period summary, links to Drives, Charges and Trip A/B) and a left navigation rail: Home, Stats, Automate, Settings.
