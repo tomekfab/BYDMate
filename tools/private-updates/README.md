@@ -7,6 +7,33 @@ later and has no package dependencies. The server listens on
 tailnet HTTPS authority `bobs-mac-mini-openclaw.tail3549c7.ts.net:9444`.
 The APK path and the manifest use the same external origin.
 
+## Release from main
+
+Releases are built only from `origin/main`. The full rule and the version checks are in
+the repo's `AGENTS.md`. In short: merge first, check the `versionCode` on `origin/main`, on
+the mini's served manifest and on the car, and release a higher one.
+
+Steps (the same as 6.4–6.7):
+
+1. **Build on the MacBook**, from a clean checkout of `origin/main`. The APK signing key and
+   the manifest signing key live only there:
+   - the APK signer is the MacBook's debug keystore, SHA-256 `645969d3ed31c6f2d38e7530acc4fdc7ae60f456b97bb85b8280c85e8805a9b1`
+   - the manifest key is `~/.config/bydmate/private-updates/manifest-signer.pem`
+
+   `./gradlew :app:assembleDebug -PbydmateUpdateChannel=bydmate-mini -PbydmateUpdatePublicKey=<Base64 DER SPKI of that key>`.
+   Check the signer with `apksigner verify --print-certs`.
+2. **Stage on the MacBook:** run `node tools/private-updates/publish.mjs stage`. Set
+   `--installed-version` to the version the car runs, `--apk-signer-sha256` to the signer
+   above, and the expiry to at most 14 days.
+3. **Copy the staged files to the mini.** Serve `manifest.json` and `apk/<sha256>.apk`
+   from the MacBook over the tailnet for a short time, download them on the mini and check
+   the SHA-256. Taildrop saves files to `~/Downloads`, which agent shells cannot read.
+4. **Apply on the mini:** run `node tools/private-updates/publish.mjs apply` with
+   `--release-dir "$HOME/Library/Application Support/BYDMateUpdates/releases"` and
+   `--public-key "$HOME/Library/Application Support/BYDMateUpdates/channel/production-public.der"`.
+5. **Verify** over `https://bobs-mac-mini-openclaw.tail3549c7.ts.net:9444/manifest.json`:
+   check the version, and that the APK downloads with the same SHA-256.
+
 ## Mac mini service
 
 Use service ID `bydmate-private-updates` for Mac mini change reservations.
