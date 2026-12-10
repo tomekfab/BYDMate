@@ -3260,10 +3260,11 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      */
     private fun restartApp() {
         try {
-            val intent = appContext.packageManager
-                .getLaunchIntentForPackage(appContext.packageName)
-                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            if (intent != null) appContext.startActivity(intent)
+            // Explicit component: the app has a second launcher entry (the split shortcut), and a
+            // restore must never relaunch into it.
+            val intent = Intent(appContext, com.bydmate.app.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            appContext.startActivity(intent)
         } finally {
             Runtime.getRuntime().exit(0)
         }
