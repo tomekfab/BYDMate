@@ -1,5 +1,11 @@
 package com.bydmate.app.ui.settings
 
+import com.bydmate.app.diagnostics.beginAppAction
+import com.bydmate.app.diagnostics.submitLifecycle
+import com.bydmate.app.diagnostics.AppDiagnosticAction
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
+import com.bydmate.app.diagnostics.DiagnosticOutcome
+import com.bydmate.app.diagnostics.record
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -52,6 +58,7 @@ import com.bydmate.app.data.repository.SettingsRepository
 import com.bydmate.app.data.repository.TripRepository
 import com.bydmate.app.service.TrackingService
 import com.bydmate.app.service.UpdateChecker
+import com.bydmate.app.service.UpdateRoute
 import com.bydmate.app.util.applyAppLanguage
 import com.bydmate.app.util.CrashLog
 import com.bydmate.app.util.AppStrings
@@ -79,6 +86,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.bydmate.app.data.vehicle.DumpFidsResult
@@ -383,7 +391,33 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     private val openClawConnectionCoordinator: OpenClawConnectionCoordinator,
     private val assistantProbe: AssistantConnectionProbe,
     private val remoteDiagnostics: RemoteDiagnosticsSettings,
+    private val diagnosticCapture: DiagnosticLogCapture? = null,
 ) : ViewModel() {
+
+    // An asynchronous settings save can report any dependency exception. Keep it on the original job.
+    @Suppress("TooGenericExceptionCaught")
+    private fun settingsAction(target: String, save: suspend () -> Unit) {
+        val session = diagnosticCapture?.currentSession()
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, target, session)
+        viewModelScope.launch {
+            try {
+                occurrence.record(started = true) { save() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                diagnosticCapture?.submitLifecycle(session, "dependency", DiagnosticOutcome.FAILURE, "settings")
+                throw error
+            }
+        }
+    }
+
+    // Preference callbacks must keep their synchronous contract even if the diagnostic writer is busy.
+    private fun settingsCallback(target: String, save: () -> Unit) {
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, target)
+        val result = runCatching(save)
+        occurrence?.submit(result.exceptionOrNull()?.let(DiagnosticOutcome::from) ?: DiagnosticOutcome.SUCCESS)
+        result.getOrThrow()
+    }
 
     /** ADB control-channel verdict for the line under the ADB-restore toggle. */
     val adbVerdict: StateFlow<com.bydmate.app.data.autoservice.AdbVerdict?> = adbVerdictMonitor.verdict
@@ -415,12 +449,12 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     val agentPersona: StateFlow<String> = _agentPersona.asStateFlow()
 
     /** MainActivity listens to the same prefs file and re-provides the density on change. */
-    fun setFontScale(scale: Float) {
+    fun setFontScale(scale: Float) = settingsCallback("appearance") {
         localePreferences.setFontScale(scale)
         _fontScale.value = scale
     }
 
-    fun setAppLanguage(lang: String) {
+    fun setAppLanguage(lang: String) = settingsCallback("appearance") {
         applyAppLanguage(appContext, localePreferences, lang)
         val resolvedLanguage = localePreferences.getLanguage()
         _appLanguage.value = resolvedLanguage
@@ -431,10 +465,14 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     }
 
     /** Forget the remembered seat write-channel; next seat command re-probes primary→fallback. */
-    fun resetSeatChannel() = seatChannelStore.setWinner(SeatChannel.UNKNOWN)
+    fun resetSeatChannel() = settingsCallback("vehicle") {
+        seatChannelStore.setWinner(SeatChannel.UNKNOWN)
+    }
 
     /** Forget the dead-energydata verdict; the next drives re-detect the trip source (#63). */
-    fun resetTripSourceDetection() = energyDataDeadDetector.reset()
+    fun resetTripSourceDetection() = settingsCallback("vehicle") {
+        energyDataDeadDetector.reset()
+    }
 
     private val _uiState = MutableStateFlow(SettingsUiState(
         appVersion = getVersion(),
@@ -468,6 +506,11 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun setRemoteDiagnosticsAutomatic(enabled: Boolean) {
         remoteDiagnostics.setAutomatic(enabled)
+        refreshRemoteDiagnostics()
+    }
+
+    fun confirmRemoteDiagnosticsExpandedConsent() {
+        remoteDiagnostics.confirmExpandedConsent()
         refreshRemoteDiagnostics()
     }
 
@@ -710,7 +753,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      */
     fun setDisableNativeAssistant(disabled: Boolean) {
         _uiState.update { it.copy(disableNativeAssistant = disabled) }
-        viewModelScope.launch {
+        settingsAction("assistant") {
             settingsRepository.setString(SettingsRepository.KEY_DISABLE_NATIVE_ASSISTANT, disabled.toString())
             NativeAssistant.setDisabled(helperClient, appContext.packageManager, disabled)
         }
@@ -737,7 +780,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     /** Save battery capacity setting. */
     fun saveBatteryCapacity(value: String) {
         _uiState.update { it.copy(batteryCapacity = value) }
-        viewModelScope.launch {
+        settingsAction("range") {
             settingsRepository.setString(SettingsRepository.KEY_BATTERY_CAPACITY, value)
         }
     }
@@ -745,7 +788,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     /** Switch between the learned (auto) and user-edited (manual) range calculators. */
     fun saveRangeCalcMethod(value: String) {
         _uiState.update { it.copy(rangeCalcMethod = value) }
-        viewModelScope.launch { settingsRepository.setRangeCalcMethod(value) }
+        settingsAction("range") { settingsRepository.setRangeCalcMethod(value) }
     }
 
     fun showManualRangeTableDialog() {
@@ -758,13 +801,13 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveManualRangeTable(table: List<SettingsRepository.ManualRangePoint>) {
         _uiState.update { it.copy(manualRangeTable = table, showManualRangeTableDialog = false) }
-        viewModelScope.launch { settingsRepository.setManualRangeTable(table) }
+        settingsAction("range") { settingsRepository.setManualRangeTable(table) }
     }
 
     fun resetManualRangeTable() {
         val defaults = SettingsRepository.defaultManualRangeTable()
         _uiState.update { it.copy(manualRangeTable = defaults, showManualRangeTableDialog = false) }
-        viewModelScope.launch { settingsRepository.resetManualRangeTable() }
+        settingsAction("range") { settingsRepository.resetManualRangeTable() }
     }
 
     /** Reloads the periods list and the measured-losses hint behind the «Taryfy» section. */
@@ -796,62 +839,75 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * affect: a period added today with a September start makes September recount by itself.
      */
     fun saveTariffPeriod(period: TariffPeriodEntity) {
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "tariff")
         viewModelScope.launch {
-            // `start_ts` is unique: writing a date another period already holds would throw.
-            val occupant = tariffPeriodDao.getByStartTs(period.startTs)
-            if (occupant != null && occupant.id != period.id) {
-                Log.w(CostCalculator.TAG, "period save rejected start=${period.startTs} taken by id=${occupant.id}")
-                _uiState.update {
-                    it.copy(tariffPeriodError = appStrings.get(R.string.settings_tariff_period_date_taken))
+            val publish = occurrence.record(started = true, outcome = {
+                if (it == null) DiagnosticOutcome.REFUSED else DiagnosticOutcome.SUCCESS
+            }) {
+                // `start_ts` is unique: writing a date another period already holds would throw.
+                val occupant = tariffPeriodDao.getByStartTs(period.startTs)
+                if (occupant != null && occupant.id != period.id) {
+                    Log.w(CostCalculator.TAG, "period save rejected start=${period.startTs} taken by id=${occupant.id}")
+                    return@record null
                 }
+                val before = tariffPeriodDao.getAllAsc()
+                val previousStart = before.find { it.id == period.id }?.startTs
+                val wasEarliest = before.firstOrNull()?.id == period.id
+                if (period.id == 0L) tariffPeriodDao.insert(period) else tariffPeriodDao.update(period)
+                Log.i(CostCalculator.TAG, "period saved start=${period.startTs} home=${period.homeRate} " +
+                    "dc=${period.dcRate} loss=${period.acLossPct}/${period.dcLossPct} rule=${period.tripRule} " +
+                    "fuel=${period.fuelPricePerLiter}")
+                // The earliest period also covers everything before its own date, so touching it
+                // has to re-price the whole history, not just the span from its start_ts.
+                val becameEarliest = tariffPeriodDao.getAllAsc().firstOrNull()?.startTs == period.startTs
+                val from = if (wasEarliest || becameEarliest) 0L
+                else minOf(period.startTs, previousStart ?: period.startTs)
+                _uiState.update { it.copy(tariffPeriodError = null) }
+                recalculateTariffChange(from)
+            }
+            if (publish == null) {
+                _uiState.update { it.copy(tariffPeriodError = appStrings.get(R.string.settings_tariff_period_date_taken)) }
                 return@launch
             }
-            val before = tariffPeriodDao.getAllAsc()
-            val previousStart = before.find { it.id == period.id }?.startTs
-            val wasEarliest = before.firstOrNull()?.id == period.id
-            if (period.id == 0L) tariffPeriodDao.insert(period) else tariffPeriodDao.update(period)
-            Log.i(CostCalculator.TAG, "period saved start=${period.startTs} home=${period.homeRate} " +
-                "dc=${period.dcRate} loss=${period.acLossPct}/${period.dcLossPct} rule=${period.tripRule} " +
-                "fuel=${period.fuelPricePerLiter}")
-            // The earliest period also covers everything before its own date, so touching it
-            // has to re-price the whole history, not just the span from its start_ts.
-            val becameEarliest = tariffPeriodDao.getAllAsc().firstOrNull()?.startTs == period.startTs
-            val from = if (wasEarliest || becameEarliest) 0L
-            else minOf(period.startTs, previousStart ?: period.startTs)
-            _uiState.update { it.copy(tariffPeriodError = null) }
-            applyTariffChange(from)
+            _uiState.update(publish)
+            clearTariffStatusLater()
         }
     }
 
     /** Deletes a period; the one before it takes over its span, so that span is re-priced. */
     fun deleteTariffPeriod(period: TariffPeriodEntity) {
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "tariff")
         viewModelScope.launch {
-            if (tariffPeriodDao.count() <= 1) return@launch
-            val wasEarliest = tariffPeriodDao.getAllAsc().firstOrNull()?.id == period.id
-            tariffPeriodDao.delete(period)
-            Log.i(CostCalculator.TAG, "period deleted start=${period.startTs} wasEarliest=$wasEarliest")
-            // Dropping the earliest period hands its span to the next one, which then covers
-            // everything before itself as well.
-            applyTariffChange(if (wasEarliest) 0L else period.startTs)
+            val publish = occurrence.record(started = true, outcome = {
+                if (it == null) DiagnosticOutcome.SKIPPED else DiagnosticOutcome.SUCCESS
+            }) {
+                if (tariffPeriodDao.count() <= 1) return@record null
+                val wasEarliest = tariffPeriodDao.getAllAsc().firstOrNull()?.id == period.id
+                tariffPeriodDao.delete(period)
+                Log.i(CostCalculator.TAG, "period deleted start=${period.startTs} wasEarliest=$wasEarliest")
+                // Dropping the earliest period hands its span to the next one, which then covers
+                // everything before itself as well.
+                recalculateTariffChange(if (wasEarliest) 0L else period.startTs)
+            } ?: return@launch
+            _uiState.update(publish)
+            clearTariffStatusLater()
         }
     }
 
     /** Mirror the period in force into the flat settings keys, then recalculate from [fromTs]. */
-    private suspend fun applyTariffChange(fromTs: Long) {
+    private suspend fun recalculateTariffChange(fromTs: Long): (SettingsUiState) -> SettingsUiState {
         val schedule = costCalculator.schedule()
         schedule.periodAt(System.currentTimeMillis())?.let { current ->
             settingsRepository.mirrorCurrentTariffPeriod(current.homeRate, current.dcRate, current.tripRule)
         }
         val result = costCalculator.recalculate(fromTs, Long.MAX_VALUE)
-        _uiState.update {
-            it.copy(
-                tariffPeriods = schedule.periods.sortedByDescending { p -> p.startTs },
-                measuredLosses = costCalculator.measuredLosses(),
-                tariffRecalcStatus = appStrings.get(
-                    R.string.settings_tariff_recalc_done, result.charges, result.trips
-                ),
-            )
-        }
+        val periods = schedule.periods.sortedByDescending { it.startTs }
+        val measuredLosses = costCalculator.measuredLosses()
+        val status = appStrings.get(R.string.settings_tariff_recalc_done, result.charges, result.trips)
+        return { it.copy(tariffPeriods = periods, measuredLosses = measuredLosses, tariffRecalcStatus = status) }
+    }
+
+    private suspend fun clearTariffStatusLater() {
         delay(4000)
         _uiState.update { it.copy(tariffRecalcStatus = null) }
     }
@@ -859,7 +915,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     /** Save distance units preference (km or miles). */
     fun saveUnits(value: String) {
         _uiState.update { it.copy(units = value) }
-        viewModelScope.launch {
+        settingsAction("units") {
             settingsRepository.setString(SettingsRepository.KEY_UNITS, value)
         }
     }
@@ -869,7 +925,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         val currency = SettingsRepository.CURRENCIES.find { it.code == code }
             ?: SettingsRepository.CURRENCIES.first()
         _uiState.update { it.copy(currency = currency.code, currencySymbol = currency.symbol) }
-        viewModelScope.launch {
+        settingsAction("currency") {
             settingsRepository.setString(SettingsRepository.KEY_CURRENCY, code)
         }
     }
@@ -877,7 +933,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     /** Save the car's charging connector, the voice agent's station filter. */
     fun saveChargeConnector(connector: ChargeConnector) {
         _uiState.update { it.copy(chargeConnector = connector) }
-        viewModelScope.launch {
+        settingsAction("vehicle") {
             settingsRepository.setChargeConnector(connector)
         }
     }
@@ -983,7 +1039,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveOpenRouterApiKey(value: String) {
         _uiState.update { it.copy(openRouterApiKey = value) }
-        viewModelScope.launch {
+        settingsAction("assistant") {
             settingsRepository.setString(SettingsRepository.KEY_OPENROUTER_API_KEY, value.trim())
             // When a key is entered but no model has been chosen yet, fill in the default.
             // Decision is made against the CURRENT state inside the CAS loop so a concurrent
@@ -1011,7 +1067,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveExaApiKey(value: String) {
         _uiState.update { it.copy(exaApiKey = value) }
-        viewModelScope.launch {
+        settingsAction("assistant") {
             settingsRepository.setString(SettingsRepository.KEY_EXA_API_KEY, value)
         }
     }
@@ -1031,23 +1087,29 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         update: (SettingsUiState, String) -> SettingsUiState,
     ) {
         _uiState.update { update(it, value) }
-        viewModelScope.launch { settingsRepository.setString(key, value.trim()) }
+        settingsAction("assistant") { settingsRepository.setString(key, value.trim()) }
     }
 
     fun applyCustomPreset(name: String, baseUrl: String, model: String) {
-        saveCustomName(name)
-        saveCustomBaseUrl(baseUrl)
-        saveCustomModel(model)
+        _uiState.update {
+            it.copy(customName = name, customBaseUrl = baseUrl, customModel = model,
+                customModelList = emptyList(), customModelsError = null)
+        }
+        settingsAction("assistant") {
+            settingsRepository.setString(SettingsRepository.KEY_CUSTOM_NAME, name.trim())
+            settingsRepository.setString(SettingsRepository.KEY_CUSTOM_BASE_URL, baseUrl.trim())
+            settingsRepository.setString(SettingsRepository.KEY_CUSTOM_MODEL, model.trim())
+        }
     }
 
     fun selectPrimaryConn(id: String) {
         _uiState.update { it.copy(primaryConn = id) }
-        viewModelScope.launch { settingsRepository.setString(SettingsRepository.KEY_AGENT_PRIMARY_CONN, id) }
+        settingsAction("assistant") { settingsRepository.setString(SettingsRepository.KEY_AGENT_PRIMARY_CONN, id) }
     }
 
     fun selectFallbackConn(id: String) {
         _uiState.update { it.copy(fallbackConn = id) }
-        viewModelScope.launch { settingsRepository.setString(SettingsRepository.KEY_AGENT_FALLBACK_CONN, id) }
+        settingsAction("assistant") { settingsRepository.setString(SettingsRepository.KEY_AGENT_FALLBACK_CONN, id) }
     }
 
     /**
@@ -1129,7 +1191,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
             openRouterModelName = model.name,
             showModelPicker = false
         ) }
-        viewModelScope.launch {
+        settingsAction("assistant") {
             settingsRepository.setString(SettingsRepository.KEY_OPENROUTER_MODEL, model.id)
         }
     }
@@ -1186,11 +1248,15 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveAliceSettings() {
         val state = _uiState.value
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "integrations")
         viewModelScope.launch {
-            settingsRepository.setString(SettingsRepository.KEY_ALICE_ENDPOINT, state.aliceEndpoint)
-            settingsRepository.setString(SettingsRepository.KEY_ALICE_API_KEY, state.aliceApiKey)
-            val enabled = state.aliceEndpoint.isNotBlank() && state.aliceApiKey.isNotBlank()
-            settingsRepository.setString(SettingsRepository.KEY_ALICE_ENABLED, enabled.toString())
+            val enabled = occurrence.record(started = true) {
+                settingsRepository.setString(SettingsRepository.KEY_ALICE_ENDPOINT, state.aliceEndpoint)
+                settingsRepository.setString(SettingsRepository.KEY_ALICE_API_KEY, state.aliceApiKey)
+                val enabled = state.aliceEndpoint.isNotBlank() && state.aliceApiKey.isNotBlank()
+                settingsRepository.setString(SettingsRepository.KEY_ALICE_ENABLED, enabled.toString())
+                enabled
+            }
             _uiState.update { it.copy(aliceEnabled = enabled, aliceSaveStatus = appStrings.get(R.string.settings_saved)) }
             delay(2000)
             _uiState.update { it.copy(aliceSaveStatus = null) }
@@ -1199,7 +1265,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun toggleAlice(enabled: Boolean) {
         _uiState.update { it.copy(aliceEnabled = enabled) }
-        viewModelScope.launch {
+        settingsAction("integrations") {
             settingsRepository.setString(SettingsRepository.KEY_ALICE_ENABLED, enabled.toString())
         }
     }
@@ -1210,7 +1276,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         // but enforce here so programmatic callers can't bypass it.
         val effective = enabled && _uiState.value.abrpUserToken.isNotBlank()
         _uiState.update { it.copy(abrpTelemetryEnabled = effective) }
-        viewModelScope.launch {
+        settingsAction("integrations") {
             settingsRepository.setString(SettingsRepository.KEY_ABRP_ENABLED, effective.toString())
         }
     }
@@ -1229,12 +1295,16 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveAbrpSettings() {
         val state = _uiState.value
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "integrations")
         viewModelScope.launch {
-            settingsRepository.setString(SettingsRepository.KEY_ABRP_API_KEY, state.abrpApiKey.trim())
-            settingsRepository.setString(SettingsRepository.KEY_ABRP_USER_TOKEN, state.abrpUserToken.trim())
-            settingsRepository.setString(SettingsRepository.KEY_ABRP_CAR_MODEL, state.abrpCarModel.trim())
-            val enabled = state.abrpTelemetryEnabled && state.abrpUserToken.isNotBlank()
-            settingsRepository.setString(SettingsRepository.KEY_ABRP_ENABLED, enabled.toString())
+            val enabled = occurrence.record(started = true) {
+                settingsRepository.setString(SettingsRepository.KEY_ABRP_API_KEY, state.abrpApiKey.trim())
+                settingsRepository.setString(SettingsRepository.KEY_ABRP_USER_TOKEN, state.abrpUserToken.trim())
+                settingsRepository.setString(SettingsRepository.KEY_ABRP_CAR_MODEL, state.abrpCarModel.trim())
+                val enabled = state.abrpTelemetryEnabled && state.abrpUserToken.isNotBlank()
+                settingsRepository.setString(SettingsRepository.KEY_ABRP_ENABLED, enabled.toString())
+                enabled
+            }
             _uiState.update {
                 it.copy(
                     abrpTelemetryEnabled = enabled,
@@ -1251,21 +1321,21 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         // an "on" toggle with no target only confuses the user.
         val effective = enabled && _uiState.value.webhookUrl.isNotBlank()
         _uiState.update { it.copy(webhookEnabled = effective) }
-        viewModelScope.launch {
+        settingsAction("integrations") {
             settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_ENABLED, effective.toString())
         }
     }
 
     fun toggleAbrpSendLocation(enabled: Boolean) {
         _uiState.update { it.copy(abrpSendLocation = enabled) }
-        viewModelScope.launch {
+        settingsAction("integrations") {
             settingsRepository.setString(SettingsRepository.KEY_ABRP_SEND_LOCATION, enabled.toString())
         }
     }
 
     fun toggleWebhookSendLocation(enabled: Boolean) {
         _uiState.update { it.copy(webhookSendLocation = enabled) }
-        viewModelScope.launch {
+        settingsAction("integrations") {
             settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_SEND_LOCATION, enabled.toString())
         }
     }
@@ -1281,29 +1351,25 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     fun saveWebhookSettings() {
         val state = _uiState.value
         val url = state.webhookUrl.trim()
+        val enabled = state.webhookEnabled && url.isNotEmpty()
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "integrations")
         viewModelScope.launch {
-            // Reject garbage early: the send path silently drops an unparsable
-            // URL, so without this the user would see a working toggle and no data.
-            val valid = url.isEmpty() || url.toHttpUrlOrNull()
-                ?.let { com.bydmate.app.data.remote.WebhookTelemetryClient.isAllowedWebhookUrl(it) } == true
-            if (!valid) {
-                _uiState.update {
-                    it.copy(webhookSaveStatus = appStrings.get(R.string.settings_webhook_invalid_url))
-                }
-                delay(2000)
-                _uiState.update { it.copy(webhookSaveStatus = null) }
-                return@launch
+            val accepted = occurrence.record(started = true, outcome = {
+                if (it) DiagnosticOutcome.SUCCESS else DiagnosticOutcome.REFUSED
+            }) {
+                // The send path drops an invalid URL. Reject it before changing the stored config.
+                val valid = url.isEmpty() || url.toHttpUrlOrNull()
+                    ?.let { com.bydmate.app.data.remote.WebhookTelemetryClient.isAllowedWebhookUrl(it) } == true
+                if (!valid) return@record false
+                settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_URL, url)
+                settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_SECRET, state.webhookSecret.trim())
+                settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_ENABLED, enabled.toString())
+                true
             }
-            settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_URL, url)
-            settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_SECRET, state.webhookSecret.trim())
-            val enabled = state.webhookEnabled && url.isNotEmpty()
-            settingsRepository.setString(SettingsRepository.KEY_WEBHOOK_ENABLED, enabled.toString())
             _uiState.update {
-                it.copy(
-                    webhookUrl = url,
-                    webhookEnabled = enabled,
-                    webhookSaveStatus = appStrings.get(R.string.settings_webhook_saved),
-                )
+                if (accepted) it.copy(webhookUrl = url, webhookEnabled = enabled,
+                    webhookSaveStatus = appStrings.get(R.string.settings_webhook_saved))
+                else it.copy(webhookSaveStatus = appStrings.get(R.string.settings_webhook_invalid_url))
             }
             delay(2000)
             _uiState.update { it.copy(webhookSaveStatus = null) }
@@ -1312,21 +1378,21 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun saveMapTileSource(source: String) {
         _uiState.update { it.copy(mapTileSource = source) }
-        viewModelScope.launch {
+        settingsAction("map") {
             settingsRepository.setMapTileSource(source)
         }
     }
 
     fun saveConsumptionGood(value: String) {
         _uiState.update { it.copy(consumptionGood = value) }
-        viewModelScope.launch {
+        settingsAction("range") {
             settingsRepository.setString(SettingsRepository.KEY_CONSUMPTION_GOOD, value)
         }
     }
 
     fun saveConsumptionBad(value: String) {
         _uiState.update { it.copy(consumptionBad = value) }
-        viewModelScope.launch {
+        settingsAction("range") {
             settingsRepository.setString(SettingsRepository.KEY_CONSUMPTION_BAD, value)
         }
     }
@@ -1343,7 +1409,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      */
     fun setVoiceEnabled(enabled: Boolean) {
         _uiState.update { it.copy(voiceEnabled = enabled) }
-        viewModelScope.launch {
+        settingsAction("voice") {
             settingsRepository.setVoiceEnabled(enabled)
             // Mirror into "voice" SharedPreferences for SteeringWheelKeyService
             appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
@@ -1373,7 +1439,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     fun saveVoiceKeycode(keycode: Int, companions: Set<Int>) {
         _uiState.update { it.copy(voiceKeycode = keycode) }
         val companionsCsv = voiceCompanionsToCsv(companions)
-        viewModelScope.launch {
+        settingsAction("voice") {
             settingsRepository.setVoiceKeycode(keycode)
             settingsRepository.setString(SettingsRepository.KEY_VOICE_COMPANIONS, companionsCsv)
             // Mirror for SteeringWheelKeyService
@@ -1384,7 +1450,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     }
 
     /** Close-after-command toggle, read by VoiceGate.closeAfterCommand() straight from the prefs. */
-    fun setCloseAfterCommand(enabled: Boolean) {
+    fun setCloseAfterCommand(enabled: Boolean) = settingsCallback("voice") {
         _uiState.update { it.copy(closeAfterCommand = enabled) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
             .edit().putBoolean("close_after_command", enabled).apply()
@@ -1399,7 +1465,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      */
     fun setTtsEnabled(enabled: Boolean) {
         _uiState.update { it.copy(ttsEnabled = enabled) }
-        viewModelScope.launch {
+        settingsAction("voice") {
             settingsRepository.setTtsEnabled(enabled)
             appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
                 .edit().putBoolean(SettingsRepository.KEY_TTS_ENABLED, enabled).apply()
@@ -1413,7 +1479,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * is tracked per voice (see downloadTtsVoice/deleteTtsVoice), so switching voices no
      * longer needs to cancel or reset anything here.
      */
-    fun setTtsVoice(voiceId: String) {
+    fun setTtsVoice(voiceId: String) = settingsCallback("voice") {
         _uiState.update { it.copy(ttsVoice = voiceId) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
             .edit().putString("tts_voice", voiceId).apply()
@@ -1474,7 +1540,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     }
 
     /** Speed slider (0.7-1.4). Reloads the engine so the new rate takes effect immediately. */
-    fun setTtsRate(rate: Float) {
+    fun setTtsRate(rate: Float) = settingsCallback("voice") {
         _uiState.update { it.copy(ttsRate = rate) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
             .edit().putFloat("tts_rate", rate).apply()
@@ -1483,7 +1549,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     /** Intonation liveliness slider (0-100%). Baked into the engine config at creation,
      *  so it requires a reload to take effect. */
-    fun setTtsLiveliness(value: Int) {
+    fun setTtsLiveliness(value: Int) = settingsCallback("voice") {
         _uiState.update { it.copy(ttsLiveliness = value) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
             .edit().putInt("tts_liveliness", value).apply()
@@ -1611,12 +1677,17 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     }
 
     fun setOpenClawEnabled(enabled: Boolean) {
-        viewModelScope.launch { openClawAssistant.setEnabled(enabled) }
+        settingsAction("assistant") { openClawAssistant.setEnabled(enabled) }
     }
 
     /** Saves the Gateway address; ignored while a device is paired (disconnect first). */
     fun setOpenClawEndpoint(text: String) {
-        viewModelScope.launch { openClawAssistant.setEndpoint(text) }
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.SETTINGS_CHANGE, "assistant")
+        viewModelScope.launch {
+            occurrence.record<Boolean>(started = true, outcome = {
+                if (it) DiagnosticOutcome.SUCCESS else DiagnosticOutcome.REFUSED
+            }) { openClawAssistant.setEndpoint(text) }
+        }
     }
 
     /** Pairs this device; waits for the owner's approval on the Gateway host. */
@@ -1663,7 +1734,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
 
     fun setAgentEnabled(enabled: Boolean) {
         _uiState.update { it.copy(agentEnabled = enabled) }
-        viewModelScope.launch { settingsRepository.setAgentEnabled(enabled) }
+        settingsAction("assistant") { settingsRepository.setAgentEnabled(enabled) }
     }
 
     /**
@@ -1671,7 +1742,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * "agent_name", same access pattern as setTtsEnabled/setTtsVoice, so
      * VoiceModule.provideAgentIdentity() can read it without querying Room.
      */
-    fun setAgentName(name: String) {
+    fun setAgentName(name: String) = settingsCallback("assistant") {
         _agentName.value = name
         _uiState.update { it.copy(agentName = name) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
@@ -1683,7 +1754,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * SharedPreferences("voice") under "agent_persona", same access pattern as
      * setAgentName, so VoiceModule.provideAgentIdentity() can read it without querying Room.
      */
-    fun setAgentPersona(id: String) {
+    fun setAgentPersona(id: String) = settingsCallback("assistant") {
         _agentPersona.value = id
         _uiState.update { it.copy(agentPersona = id) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
@@ -1695,7 +1766,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * Persisted in the same SharedPreferences("voice") file as the other agent settings, which
      * is where [com.bydmate.app.data.automation.ActionDispatcher] reads it on every route.
      */
-    fun setRouteNavigator(value: String) {
+    fun setRouteNavigator(value: String) = settingsCallback("map") {
         val normalized = com.bydmate.app.data.automation.RouteNavigatorUris.normalize(value)
         _uiState.update { it.copy(routeNavigator = normalized) }
         appContext.getSharedPreferences(
@@ -1711,7 +1782,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * selected TTS voice doesn't match the new gender, switches it to its counterpart
      * (all catalog voices are local; online voices are added by a later task).
      */
-    fun setAgentGender(gender: String) {
+    fun setAgentGender(gender: String) = settingsCallback("assistant") {
         _uiState.update { it.copy(agentGender = gender) }
         appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
             .edit().putString("agent_gender", gender).apply()
@@ -2701,7 +2772,18 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         }
     }
 
+    internal val updateRoute get() = updateChecker.route
+    internal val privateUpdates get() = updateChecker.privateFlow(appContext)
+
     fun showUpdateDialog() {
+        when (updateRoute) {
+            UpdateRoute.Private -> {
+                viewModelScope.launch { privateUpdates?.check(manual = true) }
+                return
+            }
+            UpdateRoute.Disabled -> return
+            UpdateRoute.Upstream -> Unit
+        }
         _uiState.update { it.copy(showUpdateDialog = true, updateDialogState = UpdateState.Idle) }
     }
 
@@ -2714,8 +2796,8 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         _uiState.update { it.copy(showUpdateDialog = false, updateDialogState = UpdateState.Idle) }
     }
 
-    fun setAutoCheckUpdates(enabled: Boolean) {
-        UpdateChecker.setAutoCheckEnabled(appContext, enabled)
+    fun setAutoCheckUpdates(enabled: Boolean) = settingsCallback("updates") {
+        updateChecker.setAutomaticChecks(appContext, enabled)
         _uiState.update { it.copy(autoCheckUpdates = enabled) }
     }
 
@@ -2843,9 +2925,13 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         viewModelScope.launch(ioDispatcher) {
             _uiState.update { it.copy(configStatus = appStrings.get(R.string.settings_export_in_progress)) }
             try {
-                backupManager.restore(file, parts)
-                restartApp()
+                backupManager.restoreAndRestart(file, parts,
+                    stopTracking = { runBlocking { TrackingService.stopForRestore(appContext) } },
+                    restart = ::restartApp,
+                )
             } catch (e: Exception) {
+                runCatching { TrackingService.resumeAfterFailedRestore(appContext) }
+                    .onFailure { Log.w(TAG, "Could not resume tracking after restore failure", it) }
                 _uiState.update {
                     it.copy(configStatus = appStrings.get(R.string.settings_error_with_message, e.message ?: "?"))
                 }
@@ -2941,14 +3027,14 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
     fun setTgLogAutoSendEnabled(enabled: Boolean) {
         _uiState.update { it.copy(tgLogAutoSendEnabled = enabled) }
         Log.i(TAG_TG_REPORT, "log auto-send: enabled=$enabled")
-        viewModelScope.launch { settingsRepository.setTgLogAutoSendEnabled(enabled) }
+        settingsAction("notifications") { settingsRepository.setTgLogAutoSendEnabled(enabled) }
     }
 
     /** "Report when the car turns off"; phase B arms the helper daemon from these settings. */
     fun setTgReportOffEnabled(enabled: Boolean) {
         _uiState.update { it.copy(tgReportOffEnabled = enabled) }
         Log.i(TAG_TG_REPORT, "power-off report: enabled=$enabled")
-        viewModelScope.launch { settingsRepository.setTgReportOffEnabled(enabled) }
+        settingsAction("notifications") { settingsRepository.setTgReportOffEnabled(enabled) }
     }
 
     /** An item chip under the switch; the last checked item cannot be unchecked. */
@@ -2957,13 +3043,13 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         if (fields.isEmpty()) return
         _uiState.update { it.copy(tgReportOffFields = fields) }
         Log.i(TAG_TG_REPORT, "power-off report: fields=[${ReportField.toCsv(fields)}]")
-        viewModelScope.launch { settingsRepository.setTgReportOffFields(fields) }
+        settingsAction("notifications") { settingsRepository.setTgReportOffFields(fields) }
     }
 
     fun setAutoBackupPeriod(period: AutoBackupPeriod) {
         _uiState.update { it.copy(autoBackupPeriod = period) }
         if (period == AutoBackupPeriod.OFF) autoBackupScheduler.cancelScheduled(appContext)
-        viewModelScope.launch { settingsRepository.setAutoBackupPeriod(period) }
+        settingsAction("backup") { settingsRepository.setAutoBackupPeriod(period) }
     }
 
     /** A part chip under the period chips; the last checked part cannot be unchecked. */
@@ -2971,7 +3057,7 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
         val parts = _uiState.value.autoBackupParts.let { if (part in it) it - part else it + part }
         if (parts.isEmpty()) return
         _uiState.update { it.copy(autoBackupParts = parts) }
-        viewModelScope.launch { settingsRepository.setAutoBackupParts(parts) }
+        settingsAction("backup") { settingsRepository.setAutoBackupParts(parts) }
     }
 
     /**
@@ -3173,15 +3259,14 @@ class SettingsViewModel @Inject @Suppress("LongParameterList") internal construc
      * FLAG_ACTIVITY_CLEAR_TASK terminates all existing activities before the new launch.
      */
     private fun restartApp() {
-        val intent = appContext.packageManager
-            .getLaunchIntentForPackage(appContext.packageName)
-            ?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            }
-        if (intent != null) {
-            appContext.startActivity(intent)
+        try {
+            val intent = appContext.packageManager
+                .getLaunchIntentForPackage(appContext.packageName)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            if (intent != null) appContext.startActivity(intent)
+        } finally {
+            Runtime.getRuntime().exit(0)
         }
-        Runtime.getRuntime().exit(0)
     }
 
     fun downloadUpdate() {
@@ -3259,6 +3344,7 @@ data class RemoteDiagnosticsState(
     val lastSuccessAtMs: Long? = null,
     /** Every queued batch, newest first. */
     val logs: List<RemoteDiagnosticLogBatch> = emptyList(),
+    val expandedConsent: Boolean = false,
 )
 
 @javax.inject.Singleton
@@ -3267,12 +3353,16 @@ class RemoteDiagnosticsSettings @Inject constructor(
     private val config: com.bydmate.app.diagnostics.DiagnosticUploadConfig,
     private val queue: com.bydmate.app.diagnostics.DiagnosticUploadQueue,
     private val scheduler: com.bydmate.app.diagnostics.DiagnosticUploadScheduler,
-    private val capture: com.bydmate.app.diagnostics.DiagnosticLogCapture,
+    private val capture: DiagnosticLogCapture,
 ) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun setAutomatic(enabled: Boolean) {
         prefs.edit().putBoolean(AUTOMATIC, enabled).apply()
     }
+    fun confirmExpandedConsent() {
+        prefs.edit().putInt(DiagnosticLogCapture.CONSENT_VERSION, DiagnosticLogCapture.EXPANDED_VERSION).apply()
+    }
+
     private val logCache = RemoteDiagnosticLogCache()
     private class QueueCopy(val bodies: List<ByteArray>, val states: Map<String, String>, val lastSuccessAtMs: Long?)
     fun snapshot(): RemoteDiagnosticsState {
@@ -3288,6 +3378,8 @@ class RemoteDiagnosticsSettings @Inject constructor(
             statuses = copy.states.values.map { if (it == "pending") "queued" else it }.toSet(),
             lastSuccessAtMs = copy.lastSuccessAtMs,
             logs = logCache.project(copy.bodies, copy.states),
+            expandedConsent = prefs.getInt(DiagnosticLogCapture.CONSENT_VERSION, 0) ==
+                DiagnosticLogCapture.EXPANDED_VERSION,
         )
     }
     fun importDocument(document: String): Boolean {

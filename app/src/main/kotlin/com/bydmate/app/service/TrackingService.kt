@@ -1,5 +1,13 @@
 package com.bydmate.app.service
 
+import com.bydmate.app.diagnostics.beginAppAction
+import com.bydmate.app.diagnostics.submitLifecycle
+import com.bydmate.app.BYDMateApp
+import com.bydmate.app.diagnostics.AppDiagnosticAction
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
+import com.bydmate.app.diagnostics.DiagnosticOutcome
+import com.bydmate.app.diagnostics.record
+import com.bydmate.app.diagnostics.recordLifecycle
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Notification
@@ -64,6 +72,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.bydmate.app.BuildConfig
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,8 +81,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import javax.inject.Inject
@@ -94,6 +105,7 @@ class TrackingService : Service(), LocationListener {
     @Inject lateinit var insightsManager: com.bydmate.app.data.remote.InsightsManager
     @Inject lateinit var automationEngine: AutomationEngine
     @Inject lateinit var networkAvailableMonitor: com.bydmate.app.data.automation.NetworkAvailableMonitor
+    @Inject lateinit var vpnStateMonitor: VpnStateMonitor
     @Inject internal lateinit var openClawConnectionCoordinator: OpenClawConnectionCoordinator
     @Inject lateinit var alicePollingManager: AlicePollingManager
     @Inject lateinit var odometerBuffer: OdometerConsumptionBuffer
@@ -114,6 +126,8 @@ class TrackingService : Service(), LocationListener {
     @Inject lateinit var odometerMarks: com.bydmate.app.data.repository.OdometerMarks
     @Inject lateinit var sharedAdaptiveLoop: com.bydmate.app.data.loop.SharedAdaptiveLoop
     @Inject lateinit var tripRecorder: com.bydmate.app.data.trips.TripRecorder
+    @Inject lateinit var usageBindingFactory: UsageTrackingServiceBindingFactory
+    private lateinit var usageBinding: UsageTrackingServiceBinding
     @Inject lateinit var tripCounterResets: com.bydmate.app.data.trips.TripCounterResets
     @Inject lateinit var helperBootstrap: com.bydmate.app.data.vehicle.HelperBootstrap
     @Inject lateinit var fidCatalogManager: FidCatalogManager
@@ -138,10 +152,12 @@ class TrackingService : Service(), LocationListener {
     @Inject lateinit var telegramReporter: com.bydmate.app.data.telegram.TelegramReporter
     @Inject lateinit var powerOffArmer: com.bydmate.app.data.telegram.PowerOffArmer
     @Inject lateinit var vehicleKindMonitor: com.bydmate.app.data.nativestack.VehicleKindMonitor
+    @Inject lateinit var usageLiveBridge: com.bydmate.app.data.repository.UsageLiveBridge
     @Inject lateinit var counterSnapshotWriter: com.bydmate.app.data.trips.CounterSnapshotWriter
     @Inject lateinit var lastStateDao: com.bydmate.app.data.local.dao.LastStateDao
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var stoppingForRestore = false
     private var pollingJob: Job? = null
     // Trigger 2 for the ADB restore: Android refuses to enable wireless debugging without a
     // Wi-Fi connection, so a Wi-Fi network appearing is the moment a blocked attempt can run.
@@ -562,8 +578,47 @@ class TrackingService : Service(), LocationListener {
         fun steeringKeyAssigned(keyCode: Int): Boolean =
             instance?.automationEngine?.steeringKeyCodes?.value?.contains(keyCode) == true
 
+        // Access the job list on Main, where Android starts and stops the service.
+        private val stoppingJobs = mutableSetOf<Job>()
+        private var resumeTrackingOnFailure = false
+        @Volatile internal var restoreInProgress = false
+            private set
+
+        internal suspend fun stopForRestore(context: Context) {
+            val capture = (context.applicationContext as? BYDMateApp)?.diagnosticCapture
+            capture?.beginAppAction(AppDiagnosticAction.TRACKING_STOP, "tracking_service").record {
+                stopAndJoinForRestore(context)
+            }
+        }
+
+        private suspend fun stopAndJoinForRestore(context: Context) {
+            val jobs = withContext(Dispatchers.Main) {
+                restoreInProgress = true
+                resumeTrackingOnFailure = instance != null
+                stoppingJobs.removeAll(Job::isCompleted)
+                instance?.let { service ->
+                    service.stoppingForRestore = true
+                    service.serviceScope.cancel()
+                    stoppingJobs += checkNotNull(service.serviceScope.coroutineContext[Job])
+                }
+                stop(context)
+                stoppingJobs.filterNot(Job::isCompleted)
+            }
+            // Never swap the database while a poll or a previously scheduled shutdown can write.
+            withTimeout(5000L) { jobs.joinAll() }
+        }
+
+        internal suspend fun resumeAfterFailedRestore(context: Context) = withContext(Dispatchers.Main) {
+            if (restoreInProgress) {
+                restoreInProgress = false
+                if (resumeTrackingOnFailure) start(context, AutostartTrace.TRIGGER_ACTIVITY)
+                resumeTrackingOnFailure = false
+            }
+        }
+
         /** [trigger] names the entry point for the trace (see [AutostartTrace]). */
         fun start(context: Context, trigger: String) {
+            if (restoreInProgress) return
             val intent = Intent(context, TrackingService::class.java)
                 .putExtra(AutostartTrace.EXTRA_TRIGGER, trigger)
             context.startForegroundService(intent)
@@ -574,9 +629,28 @@ class TrackingService : Service(), LocationListener {
         }
     }
 
-    override fun onCreate() {
+    @Suppress("TooGenericExceptionCaught") // Observe bootstrap exceptions before the service's existing recovery handler.
+    private suspend fun ensureHelperRunning(session: DiagnosticLogCapture.Session?): Boolean = try {
+        helperBootstrap.ensureRunning()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        remoteDiagnosticsControl.dependency(session, DiagnosticOutcome.FAILURE, "helper")
+        throw error
+    }
+
+    private fun recordServiceStartup(start: () -> DiagnosticOutcome) {
         super.onCreate()
-        remoteDiagnosticsControl.start()
+        remoteDiagnosticsControl.lifecycle("service_start", start)
+    }
+
+    override fun onCreate() = recordServiceStartup {
+        if (restoreInProgress) {
+            stoppingForRestore = true
+            stopSelf()
+            return@recordServiceStartup DiagnosticOutcome.CANCELLED
+        }
+        remoteDiagnosticsControl.boundary()
         Log.i(TAG, "onCreate: starting TrackingService")
         Trace.event(TraceArea.APP, "service-start")
         com.bydmate.app.platform.LegacyHeadUnit.noteServiceStart()
@@ -709,8 +783,10 @@ class TrackingService : Service(), LocationListener {
         // a slow / failed bootstrap must not block trip recording or dashboard.
         // Writes that race the bootstrap fail-soft via VehicleApi.HelperUnreachable.
         serviceScope.launch {
+            val session = remoteDiagnosticsControl.currentSession()
             try {
-                val ok = helperBootstrap.ensureRunning()
+                val ok = ensureHelperRunning(session)
+                if (!ok) remoteDiagnosticsControl.dependency(session, DiagnosticOutcome.UNAVAILABLE, "helper")
                 Log.i(TAG, "HelperBootstrap.ensureRunning → $ok")
                 // First start after a backup restore: re-grant the overlay through the daemon
                 // that is now up, report the rest to the dialog in MainActivity.
@@ -832,6 +908,7 @@ class TrackingService : Service(), LocationListener {
         // Start the network monitor BEFORE polling so the first evaluate() tick
         // already has access to the latest VALIDATED edge state.
         networkAvailableMonitor.start()
+        vpnStateMonitor.start()
         openClawConnectionCoordinator.start(this, serviceScope, networkAvailableMonitor.edges)
         // Telegram reports that met no network go out now and whenever the internet comes back;
         // the edge at 0 is the start value, drained by the first line already.
@@ -932,6 +1009,7 @@ class TrackingService : Service(), LocationListener {
         serviceScope.launch(Dispatchers.IO) {
             runCatching { File(filesDir, "vosk").deleteRecursively() }
         }
+        DiagnosticOutcome.SUCCESS
     }
 
     /**
@@ -1025,6 +1103,7 @@ class TrackingService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (stoppingForRestore) return START_NOT_STICKY
         // n=1 is the command that follows onCreate; later ones hit an already running service.
         Trace.event(TraceArea.APP, "service-trigger",
             "trigger" to AutostartTrace.startTrigger(intent != null, intent?.getStringExtra(AutostartTrace.EXTRA_TRIGGER)),
@@ -1394,13 +1473,31 @@ class TrackingService : Service(), LocationListener {
         }
     }
 
-    override fun onDestroy() {
-        remoteDiagnosticsControl.stop()
+    override fun onDestroy() = remoteDiagnosticsControl.lifecycle("service_stop") {
+        if (!::sessionPersistence.isInitialized && stoppingForRestore) {
+            serviceScope.cancel()
+            super.onDestroy()
+            return@lifecycle DiagnosticOutcome.SUCCESS
+        }
+        stoppingJobs.removeAll(Job::isCompleted)
+        stoppingJobs += checkNotNull(serviceScope.coroutineContext[Job])
+        remoteDiagnosticsControl.boundary()
         Log.i(TAG, "onDestroy: stopping TrackingService")
         Trace.event(TraceArea.APP, "service-stop")
         com.bydmate.app.ui.widget.WidgetController.detach("service_destroy")
         ChainLog.append(this, "TrackingService onDestroy")
-        pollingJob?.cancel()
+        val stoppedPolling = pollingJob
+        stoppedPolling?.cancel()
+        if (::usageBinding.isInitialized) {
+            val binding = usageBinding
+            binding.stopPublishing()
+            if (!stoppingForRestore) {
+                stoppingJobs += CoroutineScope(Dispatchers.IO).launch {
+                    try { withTimeout(4000L) { stoppedPolling?.join(); binding.stop() } }
+                    catch (e: Exception) { Log.w(TAG, "Usage shutdown failed or timed out", e) }
+                }
+            }
+        }
         hudController.stop()
         ConsumptionAggregator.reset()
         // NOTE: do NOT null out _sessionStartedAt or clear SessionPersistence here.
@@ -1408,7 +1505,7 @@ class TrackingService : Service(), LocationListener {
         // next process can resume the session. The ignition-off branch in
         // updateSessionState is the only place that clears prefs.
 
-        finishTripOnShutdown()
+        if (!stoppingForRestore) stoppingJobs += finishTripOnShutdown()
 
         alicePollingManager.stop()
         blindSpotController.stop()
@@ -1419,6 +1516,7 @@ class TrackingService : Service(), LocationListener {
         _foregroundPackage.value = null
         openClawConnectionCoordinator.stop()
         networkAvailableMonitor.stop()
+        vpnStateMonitor.stop()
         unregisterWifiRestoreCallback()
         unregisterWakeReceivers()
         // AutomationEngine is @Singleton — its scope must outlive the service
@@ -1443,7 +1541,7 @@ class TrackingService : Service(), LocationListener {
         adbVerdictMonitor.onServiceStopped()
 
         // Auto-restart via WorkManager (like BydConnect AutoRestartReceiver)
-        try {
+        if (!stoppingForRestore) try {
             val request = OneTimeWorkRequestBuilder<ServiceStartWorker>()
                 .setInputData(workDataOf(AutostartTrace.KEY_WORKER_SOURCE to AutostartTrace.SOURCE_SERVICE_DESTROYED))
                 .build()
@@ -1459,24 +1557,16 @@ class TrackingService : Service(), LocationListener {
 
         Trace.flush()
         super.onDestroy()
+        DiagnosticOutcome.SUCCESS
     }
 
-    private fun finishTripOnShutdown() {
-        // Force-end active trip/charge sessions asynchronously
-        // Android gives ~5 seconds after onDestroy before killing process
-        val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        shutdownScope.launch {
-            try {
-                withTimeout(4000L) {
-                    val lastData = _lastData.value
-                    val lastLoc = _lastLocation.value
-                    tripTracker.forceEnd(lastData, lastLoc)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Graceful shutdown: ${e.message}")
-            }
+    private fun finishTripOnShutdown() = CoroutineScope(Dispatchers.IO).launch {
+        // Android gives ~5 seconds after onDestroy before killing the process.
+        try {
+            withTimeout(4000L) { tripTracker.forceEnd(_lastData.value, _lastLocation.value) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Graceful shutdown: ${e.message}")
         }
-
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1523,6 +1613,7 @@ class TrackingService : Service(), LocationListener {
 
     private fun startPolling() {
         Log.i(TAG, "Starting polling via SharedAdaptiveLoop")
+        usageBinding = usageBindingFactory.create(serviceScope) { Log.w(TAG, "Usage tracking failed", it) }
         pollingJob = serviceScope.launch {
             // The cold-start reconciliation decides by the car type whether the open trip gets
             // litres; onServiceStart loads the cached type concurrently.
@@ -1535,14 +1626,21 @@ class TrackingService : Service(), LocationListener {
                 .onFailure { Log.w(TAG, "CounterSnapshotWriter.onColdStart failed", it) }
             // Cold-start reconciliation BEFORE subscribing — so we never receive
             // a tick into a stale open trip from a previous session.
-            runCatching { tripRecorder.reconcileColdStart() }
+            runCatching { usageBinding.coldStart(vehicleKindMonitor.kind.value) }
                 .onFailure { Log.w(TAG, "Cold-start reconciliation failed", it) }
 
             sharedAdaptiveLoop.start(serviceScope)
 
             launch {
+                var wasConnected = false
                 sharedAdaptiveLoop.connected.collect { connected ->
+                    if (wasConnected && !connected) {
+                        remoteDiagnosticsControl.dependency(remoteDiagnosticsControl.currentSession(),
+                            DiagnosticOutcome.UNAVAILABLE, "vehicle_api")
+                    }
+                    wasConnected = connected
                     _vehicleDataConnected.value = connected
+                    if (!connected) usageBinding.disconnect()
                 }
             }
 
@@ -1673,7 +1771,9 @@ class TrackingService : Service(), LocationListener {
                     tripTracker.onData(data, loc)
 
                     val nowMs = System.currentTimeMillis()
+                    val previousSessionId = _sessionStartedAt.value
                     val sessionId = updateSessionState(nowMs, data)
+                    val endedSessionId = previousSessionId?.takeIf { sessionId == null }
 
                     odometerBuffer.onSample(
                         mileage = data.mileage,
@@ -1759,7 +1859,7 @@ class TrackingService : Service(), LocationListener {
                     maybeSendIternioTelemetry(data, nowMs)
 
                     // Native trip recorder (writes only when energydata absent — i.e. Song/Atto/non-Leopard3)
-                    runCatching { tripRecorder.consume(data) }
+                    runCatching { usageBinding.consume(vehicleKindMonitor.kind.value, sample, sessionId, endedSessionId) }
                         .onFailure { Log.w(TAG, "TripRecorder.consume failed", it) }
                     // DM-i counter snapshots for the energydata trips; no-op unless HYBRID.
                     runCatching { counterSnapshotWriter.onTick(data, vehicleKindMonitor.kind.value, nowMs) }
@@ -2268,7 +2368,7 @@ class TrackingService : Service(), LocationListener {
 
         // Block 1: range (SOC + estimated km) + battery temperature
         val socStr = data.soc?.let { "$it%" } ?: "—"
-        val rangeKm = _lastRangeKm.value
+        val rangeKm = notificationRangeKm(vehicleKindMonitor.kind.value, usageLiveBridge.realRange.value, _lastRangeKm.value)
         val rangeStr = rangeKm?.let { appStrings.get(R.string.service_notification_range_suffix, it) } ?: ""
         val tempStr = data.avgBatTemp?.let { appStrings.get(R.string.service_notification_bat_temp_suffix, it) } ?: ""
         parts += appStrings.get(R.string.service_notification_soc_line, socStr, rangeStr, tempStr)
@@ -2311,38 +2411,21 @@ internal fun withLocation(telemetry: JSONObject, location: Location?): JSONObjec
 }
 
 
-/** Owns live capture only for the lifetime of TrackingService. */
+/** Service transitions can seal an app-owned batch. */
 class RemoteDiagnosticsServiceControl @javax.inject.Inject constructor(
-    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val capture: com.bydmate.app.diagnostics.DiagnosticLogCapture,
-    private val scheduler: com.bydmate.app.diagnostics.DiagnosticUploadScheduler,
 ) {
-    private val prefs = context.getSharedPreferences(
-        com.bydmate.app.ui.settings.RemoteDiagnosticsSettings.PREFS, android.content.Context.MODE_PRIVATE,
-    )
-    private var running = false
-    private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == com.bydmate.app.ui.settings.RemoteDiagnosticsSettings.AUTOMATIC) applyChoice()
+    fun boundary() { capture.boundary() }
+
+    internal fun currentSession() = capture.currentSession()
+
+    internal fun dependency(session: DiagnosticLogCapture.Session?, outcome: DiagnosticOutcome, category: String) {
+        capture.submitLifecycle(session, "dependency", outcome, category)
     }
-    @Synchronized fun start() {
-        if (running) return
-        running = true
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        scheduler.recover()
-        applyChoice()
-    }
-    @Synchronized private fun applyChoice() {
-        if (!running) return
-        if (prefs.getBoolean(com.bydmate.app.ui.settings.RemoteDiagnosticsSettings.AUTOMATIC, false)) {
-            capture.start()
-            capture.boundary()
-        } else {
-            capture.stop()
-        }
-    }
-    @Synchronized fun stop() {
-        running = false
-        prefs.unregisterOnSharedPreferenceChangeListener(listener)
-        capture.stop()
+
+    internal fun lifecycle(stage: String, block: () -> DiagnosticOutcome) {
+        val session = currentSession()
+        capture.recordLifecycle(session, stage, "tracking_service", block)
+        boundary()
     }
 }

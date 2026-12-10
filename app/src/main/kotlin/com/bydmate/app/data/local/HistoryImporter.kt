@@ -2,6 +2,11 @@ package com.bydmate.app.data.local
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
+import com.bydmate.app.data.local.database.AppDatabase
+import com.bydmate.app.data.usage.resolveConfirmedGap
+import com.bydmate.app.data.usage.UsageRoomReconciler
+import com.bydmate.app.data.repository.AdaptiveUsageRepository
 import com.bydmate.app.data.local.dao.CounterSnapshotDao
 import com.bydmate.app.data.local.dao.IdleDrainDao
 import com.bydmate.app.data.local.dao.LastStateDao
@@ -14,6 +19,11 @@ import com.bydmate.app.data.nativestack.VehicleKind
 import com.bydmate.app.data.nativestack.VehicleKindMonitor
 import com.bydmate.app.data.repository.LastSessionRepository
 import com.bydmate.app.data.repository.OdometerMarks
+import com.bydmate.app.data.usage.BindingDecision
+import com.bydmate.app.data.usage.OdometerEdge
+import com.bydmate.app.data.usage.ReconciliationRecord
+import com.bydmate.app.data.usage.ReconciliationSource
+import com.bydmate.app.data.usage.UsageReconciler
 import com.bydmate.app.data.repository.SettingsRepository
 import com.bydmate.app.data.repository.TripRepository
 import com.bydmate.app.data.trips.CounterSnapshotWriter
@@ -44,7 +54,32 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
     private val counterSnapshotDao: CounterSnapshotDao,
     private val counterSnapshotWriter: CounterSnapshotWriter,
     private val lastStateDao: LastStateDao,
+    private val db: AppDatabase? = null,
 ) {
+    private suspend fun <T> hybridWrite(block: suspend () -> Pair<T, Long?>): T {
+        val database = db
+        if (vehicleKind.kind.value != VehicleKind.HYBRID || database == null) return block().first
+        return database.withTransaction {
+            val (result, id) = block()
+            if (id != null) {
+                val installationId = AdaptiveUsageRepository.installationId(context)
+                UsageRoomReconciler(database).reconcileTrip(id, installationId)
+                resolveConfirmedGap(database, id, installationId)
+            }
+            result
+        }
+    }
+
+    private suspend fun insertImportedTrip(trip: TripEntity): Long = hybridWrite {
+        val id = tripRepository.insertTrip(trip)
+        id to id
+    }
+
+    private suspend fun updateImportedTrip(snapshot: TripEntity, updated: TripEntity): Boolean = hybridWrite {
+        val changed = tripRepository.updateImportedTrip(snapshot, updated)
+        changed to snapshot.id.takeIf { changed }
+    }
+
     companion object {
         private const val TAG = "HistoryImporter"
         private const val MIN_TRIP_DURATION_SEC = 30L
@@ -186,10 +221,9 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
             }
 
             // Check duplicate by time overlap (catches v1.x live trips without byd_id)
-            val existingByTime = tripDao.getByStartTsRange(
-                startTsMs - DEDUP_WINDOW_MS,
-                startTsMs + DEDUP_WINDOW_MS
-            )
+            val existingByTime = if (vehicleKind.kind.value == VehicleKind.HYBRID) {
+                strictHybridMatch(startTsMs, endTsMs, byd.tripKm, marks, hybridCandidates())
+            } else tripDao.getByStartTsRange(startTsMs - DEDUP_WINDOW_MS, startTsMs + DEDUP_WINDOW_MS)
             if (existingByTime != null) {
                 // Update existing trip with byd_id so future syncs skip it instantly.
                 // The copy keeps its odometer: the km changes, the readings do not.
@@ -198,13 +232,13 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                     existingByTime.socStart, existingByTime.socEnd, capacity)
                 if (kwh != byd.electricityKwh) implausibleKwh++
                 val per100 = TripEnergySanity.per100For(kwh, byd.tripKm)
-                tripRepository.updateTrip(existingByTime.copy(
+                check(updateImportedTrip(existingByTime, existingByTime.copy(
                     source = "energydata",
                     bydId = byd.id,
                     distanceKm = byd.tripKm,
                     kwhConsumed = kwh,
                     kwhPer100km = per100
-                ))
+                )))
                 skippedDuplicate++
                 continue
             }
@@ -266,7 +300,7 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
             if (kwh != byd.electricityKwh) implausibleKwh++
             val kwhPer100km = TripEnergySanity.per100For(kwh, byd.tripKm)
 
-            tripRepository.insertTrip(
+            insertImportedTrip(
                 TripEntity(
                     startTs = startTsMs,
                     endTs = endTsMs,
@@ -280,6 +314,8 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                     exteriorTempEnd = tempEnd,
                     odometerStartKm = odo.startKm,
                     odometerEndKm = odo.finishKm,
+                    odometerStartProvenance = if (odo.startKm == null) "missing" else "inferred",
+                    odometerEndProvenance = if (odo.finishKm == null) "missing" else "observed",
                     source = "energydata",
                     bydId = byd.id
                 )
@@ -351,11 +387,11 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                 val sane = saneKwh(
                     trip.bydId, raw, trip.distanceKm, trip.socStart, trip.socEnd, capacity)
                 if (sane == raw) continue
-                tripRepository.updateTrip(trip.copy(
+                check(updateImportedTrip(trip, trip.copy(
                     kwhConsumed = sane,
                     kwhPer100km = TripEnergySanity.per100For(sane, trip.distanceKm),
                     cost = null // will be recalculated by calculateMissingCosts()
-                ))
+                )))
                 repaired++
             }
 
@@ -461,17 +497,20 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                 val start = counterSnapshotDao.nearest(trip.startTs, COUNTER_EDGE_WINDOW_MS) ?: continue
                 val end = counterSnapshotDao.nearest(endTs, COUNTER_EDGE_WINDOW_MS) ?: continue
                 if (end.ts <= start.ts) continue
-                tripDao.update(
-                    trip.copy(
-                        fuelLiters = TripFuel.liters(start.fuelTotal, end.fuelTotal),
-                        hevKm = TripFuel.hevKm(start.mileageHev, end.mileageHev, trip.distanceKm),
-                        fuelTotalStart = start.fuelTotal,
-                        fuelTotalEnd = end.fuelTotal,
-                        mileageHevStart = start.mileageHev,
-                        mileageHevEnd = end.mileageHev,
+                val liters = TripFuel.liters(start.fuelTotal, end.fuelTotal)
+                attached += hybridWrite {
+                    val before = tripDao.getById(trip.id)
+                    val changed = tripDao.attachCountersIfUnchanged(
+                        trip.id, trip.startTs, endTs, trip.distanceKm, liters,
+                        TripFuel.hevKm(start.mileageHev, end.mileageHev, trip.distanceKm),
+                        start.fuelTotal, end.fuelTotal, start.mileageHev, end.mileageHev,
                     )
-                )
-                attached++
+                    if (changed != 0 && liters != null && before != null && before.fuelLiters == null &&
+                        before.fuelTotalStart == null && before.fuelTotalEnd == null) {
+                        tripDao.setFuelCoverageIfCountersMatch(trip.id, start.fuelTotal, end.fuelTotal, end.ts - start.ts)
+                    }
+                    changed to trip.id.takeIf { changed != 0 }
+                }
             }
             Log.d(TAG, "attachCounters: $attached trips")
         } catch (e: Exception) {
@@ -504,7 +543,9 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                 if (tripTombstoneDao.exists(byd.id)) continue
 
                 // Find matching live trip (startTs within ±5 min)
-                val match = liveTrips.firstOrNull { live ->
+                val match = if (vehicleKind.kind.value == VehicleKind.HYBRID) {
+                    strictHybridMatch(startTsMs, endTsMs, byd.tripKm, odometerMarks.snapshot(), hybridCandidates())
+                } else liveTrips.firstOrNull { live ->
                     kotlin.math.abs(live.startTs - startTsMs) < DEDUP_WINDOW_MS
                 }
 
@@ -514,13 +555,13 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                         byd.id, byd.electricityKwh, byd.tripKm,
                         match.socStart, match.socEnd, capacity)
                     val per100 = TripEnergySanity.per100For(kwh, byd.tripKm)
-                    tripRepository.updateTrip(match.copy(
+                    check(updateImportedTrip(match, match.copy(
                         source = "energydata",
                         bydId = byd.id,
                         distanceKm = byd.tripKm,
                         kwhConsumed = kwh,
                         kwhPer100km = per100
-                    ))
+                    )))
                     updated++
                 } else {
                     // Insert as new energydata trip
@@ -528,14 +569,16 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
                         byd.id, byd.electricityKwh, byd.tripKm, null, null, capacity)
                     val kwhPer100km = TripEnergySanity.per100For(kwh, byd.tripKm)
 
-                    tripRepository.insertTrip(TripEntity(
+                    insertImportedTrip(TripEntity(
                         startTs = startTsMs,
                         endTs = endTsMs,
                         distanceKm = byd.tripKm,
                         kwhConsumed = kwh,
                         kwhPer100km = kwhPer100km,
                         source = "energydata",
-                        bydId = byd.id
+                        bydId = byd.id,
+                        odometerStartProvenance = "missing",
+                        odometerEndProvenance = "missing",
                     ))
                     inserted++
                 }
@@ -551,12 +594,32 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
         }
     }
 
+    private suspend fun hybridCandidates(): List<TripEntity> = tripDao.getAllSnapshot()
+        .filter { it.source == "live" || it.source == "native_polling" }
+
+    private fun strictHybridMatch(start: Long, end: Long, distance: Double, marks: List<OdometerMarks.Mark>, candidates: List<TripEntity>): TripEntity? {
+        if (end <= start) return null
+        val odo = OdometerMarks.match(marks, start, end, distance)
+        val row = ReconciliationRecord("car", ReconciliationSource.CAR, start, end,
+            OdometerEdge(odo.startKm, false), OdometerEdge(odo.finishKm, odo.finishKm != null))
+        val records = candidates.mapNotNull { trip ->
+            val finish = trip.endTs ?: return@mapNotNull null
+            if (finish <= trip.startTs) return@mapNotNull null
+            ReconciliationRecord(trip.id.toString(), ReconciliationSource.NATIVE, trip.startTs, finish,
+                OdometerEdge(trip.odometerStartKm, trip.odometerStartProvenance == "observed"),
+                OdometerEdge(trip.odometerEndKm, trip.odometerEndProvenance == "observed"))
+        }
+        val decision = UsageReconciler().matchImported(row, records)
+        return (decision as? BindingDecision.Bound)?.let { bound -> candidates.singleOrNull { it.id.toString() == bound.checkpointId } }
+    }
+
     /**
      * One-time cleanup of duplicate trips already in DB.
      * Finds trip pairs with startTs within ±5 min, keeps the best one (with bydId),
      * deletes the rest. Runs once, sets dedup_cleanup_done flag.
      */
     suspend fun cleanupDuplicates(): Int {
+        if (vehicleKind.kind.value == VehicleKind.HYBRID) return 0
         if (settingsRepository.isDedupCleanupDone()) return 0
 
         return try {
@@ -635,15 +698,17 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
 
             for (trip in allTrips) {
                 // Match by bydId first
-                val match = if (trip.bydId != null) {
+                val match = (if (trip.bydId != null) {
                     bydRecords.firstOrNull { it.id == trip.bydId }
+                } else if (vehicleKind.kind.value == VehicleKind.HYBRID) {
+                    null
                 } else {
                     // Fallback: match by start_timestamp ±5 min
                     val startTsSec = trip.startTs / 1000L
                     bydRecords.firstOrNull { byd ->
                         kotlin.math.abs(byd.startTimestamp - startTsSec) < 300L
                     }
-                } ?: continue
+                }) ?: continue
 
                 val oldKwh = trip.kwhConsumed
                 val newKwh = saneKwh(
@@ -653,11 +718,11 @@ class HistoryImporter @Inject @Suppress("LongParameterList") constructor( // Hil
 
                 // Only update if values actually differ
                 if (oldKwh != newKwh) {
-                    tripRepository.updateTrip(trip.copy(
+                    check(updateImportedTrip(trip, trip.copy(
                         kwhConsumed = newKwh,
                         kwhPer100km = newPer100,
                         cost = null // will be recalculated by calculateMissingCosts()
-                    ))
+                    )))
                     updated++
                 }
             }

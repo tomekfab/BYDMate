@@ -4,6 +4,10 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -11,10 +15,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bydmate.app.R
-import com.bydmate.app.data.local.entity.TripEntity
 import com.bydmate.app.data.nativestack.VehicleKind
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
 import com.bydmate.app.data.trips.TripAutoResetMode
 import com.bydmate.app.data.trips.TripCounterUi
 import com.bydmate.app.ui.theme.BYDMateTheme
@@ -77,41 +78,49 @@ class DashboardInteractionsTest {
             }
     }
 
-    @Test fun recentEvRowOpensTrips() = assertRecentRowOpensTrips(VehicleKind.EV)
-
-    @Test fun recentHybridRowOpensTrips() = assertRecentRowOpensTrips(VehicleKind.HYBRID)
-
-    @Test fun viewTripsOpensHistoryForEvAndHybrid() {
-        listOf(VehicleKind.EV, VehicleKind.HYBRID).forEach { kind ->
-            val opened = AtomicInteger()
-            mount {
-                RecentTripsSection(recentState(kind), { opened.incrementAndGet() }, Modifier.fillMaxSize())
-            }.use { scenario ->
-                act(scenario, R.string.dashboard_view_trips)
-                assertEquals(1, opened.get())
-            }
-        }
-    }
-
-    private fun assertRecentRowOpensTrips(kind: VehicleKind) {
-        val opened = AtomicInteger()
+    @Test fun petrolDetailKeepsMeasuredHistoryAndCarEstimateDistinct() {
+        val petrol = HybridPetrolPresentation(3.0, 5.0, litresPartial = true, ratePartial = true)
+        val state = DashboardUiState(vehicleKind = VehicleKind.HYBRID, currentPetrol = petrol,
+            recordedPetrol = HybridPetrolPresentation(0.0, null, litresPartial = false, ratePartial = false),
+            fuelPercent = 54, fuelRangeKm = 512)
         mount {
-            RecentTripsSection(recentState(kind), { opened.incrementAndGet() }, Modifier.fillMaxSize())
+            var showDetail by remember { mutableStateOf(true) }
+            if (showDetail) FuelDetailDialog(state, onEditPrice = {}, onDismiss = { showDetail = false })
         }.use { scenario ->
-            act(scenario, "12.3")
-            assertEquals(1, opened.get())
+            val context = instrumentation.targetContext
+            val texts = renderedTexts()
+            listOf(R.string.dashboard_petrol_recorded_history, R.string.dashboard_petrol_car_range,
+                R.string.dashboard_petrol_unavailable).forEach { assertTrue(context.getString(it) in texts) }
+            assertTrue(petrol.petrolLitresText(context) in texts)
+            assertTrue(petrol.petrolRateText(context) in texts)
+            assertTrue(state.recordedPetrol.petrolLitresText(context) in texts)
+            act(scenario, R.string.trip_detail_close)
+            // The click only writes Compose state; the dialog leaves on the next frame, which
+            // waitForIdleSync does not wait for. Poll the windows instead of checking once.
+            val history = context.getString(R.string.dashboard_petrol_recorded_history)
+            assertTrue("Petrol detail still open after Close", waitUntil { history !in renderedTexts() })
         }
     }
 
-    private fun recentState(kind: VehicleKind) = DashboardUiState(
-        vehicleKind = kind,
-        recentTrips = listOf(TripEntity(
-            id = 1, startTs = 1_730_000_000_000, endTs = 1_730_000_600_000,
-            distanceKm = 12.3, kwhConsumed = 2.1, kwhPer100km = 17.1, cost = 4.0,
-            fuelLiters = if (kind == VehicleKind.HYBRID) 0.5 else null,
-            hevKm = if (kind == VehicleKind.HYBRID) 6.0 else null,
-        )),
-    )
+    private fun waitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
+        val deadline = android.os.SystemClock.uptimeMillis() + timeoutMs
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            if (condition()) return true
+            Thread.sleep(50)
+        }
+        return condition()
+    }
+
+    private fun renderedTexts(): List<String> {
+        val texts = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            android.view.inspector.WindowInspector.getGlobalWindowViews().mapNotNull(::findComposeRoot)
+                .flatMap { descendants(it.semanticsOwner.unmergedRootSemanticsNode).toList() }
+                .filter { it.config.contains(SemanticsProperties.Text) }
+                .forEach { node -> texts += node.config[SemanticsProperties.Text].map { it.text } }
+        }
+        return texts
+    }
 
     private fun mount(content: @Composable () -> Unit): ActivityScenario<WidgetPreviewActivity> =
         ActivityScenario.launch(WidgetPreviewActivity::class.java).also { scenario ->

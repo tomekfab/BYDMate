@@ -1,13 +1,14 @@
 package com.bydmate.app.data.local.entity
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "trips",
-    indices = [Index(value = ["start_ts"]), Index(value = ["byd_id"])]
+    indices = [Index(value = ["start_ts"]), Index(value = ["byd_id"]), Index(value = ["usage_drive_id", "usage_leg_id"]), Index(value = ["end_ts"])]
 )
 data class TripEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -32,6 +33,10 @@ data class TripEntity(
     @ColumnInfo(name = "odometer_start_km") val odometerStartKm: Double? = null,
     /** Odometer at the finish, km. */
     @ColumnInfo(name = "odometer_end_km") val odometerEndKm: Double? = null,
+    /** Null is legacy/unknown. Only "observed" may become OdometerEdge.observed=true.
+     * The history importer must mark derived starts "inferred" and missing edges "missing". */
+    @ColumnInfo(name = "odometer_start_provenance") val odometerStartProvenance: String? = null,
+    @ColumnInfo(name = "odometer_end_provenance") val odometerEndProvenance: String? = null,
     @ColumnInfo(name = "source", defaultValue = "live") val source: String = "live",
     @ColumnInfo(name = "byd_id") val bydId: Long? = null,
     // DM-i hybrid (#184), null on every EV trip. Litres and engine km come only from the car's
@@ -46,4 +51,17 @@ data class TripEntity(
     @ColumnInfo(name = "mileage_hev_end") val mileageHevEnd: Double? = null,
     /** Fuel part of [cost]; null while the price per litre is not set. */
     @ColumnInfo(name = "fuel_cost") val fuelCost: Double? = null,
+    @ColumnInfo(name = "usage_drive_id") val usageDriveId: String? = null,
+    @ColumnInfo(name = "usage_leg_id") val usageLegId: String? = null,
+    @ColumnInfo(name = "fuel_covered_km") val fuelCoveredKm: Double? = null,
+    @ColumnInfo(name = "fuel_covered_ms") val fuelCoveredMs: Long? = null,
+    @ColumnInfo(name = "electric_covered_km") val electricCoveredKm: Double? = null,
+    @ColumnInfo(name = "electric_covered_ms") val electricCoveredMs: Long? = null,
+    @ColumnInfo(name = "usage_coverage_flags") val usageCoverageFlags: Long? = null,
+    @ColumnInfo(name = "fuel_distance_matched_amount") val fuelDistanceMatchedAmount: Double? = null,
+    @ColumnInfo(name = "electric_distance_matched_amount") val electricDistanceMatchedAmount: Double? = null,
+    @ColumnInfo(name = "engine_distance_matched_amount") val engineDistanceMatchedAmount: Double? = null,
+    @ColumnInfo(name = "engine_covered_km") val engineCoveredKm: Double? = null,
+    @ColumnInfo(name = "engine_covered_ms") val engineCoveredMs: Long? = null,
+    @Embedded(prefix = "observed_") val observedEvidence: ObservedTripEvidence? = null,
 )

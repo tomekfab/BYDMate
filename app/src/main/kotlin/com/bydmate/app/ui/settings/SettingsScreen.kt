@@ -47,8 +47,17 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.bydmate.app.service.PrivateUpdateState
+import com.bydmate.app.service.UpdateRoute
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +79,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import com.bydmate.app.ui.components.AppAlertDialog
+import com.bydmate.app.ui.range.LearnedSoFarViewModel
+import com.bydmate.app.ui.range.RangeSettingsSection
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -86,6 +97,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -175,6 +187,7 @@ import java.util.Date
 import java.util.Locale
 
 internal enum class SettingsSection(@StringRes val labelRes: Int, val icon: ImageVector) {
+    RANGE(R.string.settings_section_range_setup, Icons.Outlined.Speed),
     VOICE(R.string.settings_section_voice_agent, Icons.Outlined.Mic),
     WIDGET(R.string.settings_section_widget_title, Icons.Outlined.PhoneAndroid),
     DISPLAY(R.string.settings_section_display_title, Icons.Outlined.DirectionsCar),
@@ -259,13 +272,14 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        var selected by rememberSaveable { mutableStateOf(SettingsSection.VOICE) }
-        val hiddenSelected = selected == SettingsSection.SMART_HOME
-        val safeSelected = if (hiddenSelected && !state.devModeUnlocked) {
-            SettingsSection.VOICE
-        } else {
-            selected
-        }
+        val learnedViewModel = hiltViewModel<LearnedSoFarViewModel>()
+        val isHybrid by learnedViewModel.isHybrid.collectAsStateWithLifecycle()
+        // Null until the user picks a section: a hybrid opens on Range setup, other cars on Voice.
+        var picked by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+        val selected = picked ?: if (isHybrid) SettingsSection.RANGE else SettingsSection.VOICE
+        val hiddenSelected = (selected == SettingsSection.SMART_HOME && !state.devModeUnlocked) ||
+            (selected == SettingsSection.RANGE && !isHybrid)
+        val safeSelected = if (hiddenSelected) SettingsSection.VOICE else selected
 
         Row(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -274,8 +288,9 @@ fun SettingsScreen(
             SettingsRail(
                 selected = safeSelected,
                 smartHomeUnlocked = state.devModeUnlocked,
+                rangeVisible = isHybrid,
                 appVersion = state.appVersion,
-                onSelect = { selected = it },
+                onSelect = { picked = it },
                 onVersionTap = { viewModel.onVersionTap() },
                 modifier = Modifier.width(260.dp).fillMaxSize(),
             )
@@ -289,6 +304,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     when (safeSelected) {
+                        SettingsSection.RANGE -> RangeSettingsSection()
                         SettingsSection.BATTERY -> BatterySection(state, viewModel, onNavigateToTariffPeriods)
                         SettingsSection.INTEGRATIONS -> IntegrationsSection(state, viewModel)
                         SettingsSection.VOICE -> VoiceSettingsContent(
@@ -311,6 +327,7 @@ fun SettingsScreen(
 private fun SettingsRail(
     selected: SettingsSection,
     smartHomeUnlocked: Boolean,
+    rangeVisible: Boolean,
     appVersion: String,
     onSelect: (SettingsSection) -> Unit,
     onVersionTap: () -> Unit,
@@ -335,6 +352,7 @@ private fun SettingsRail(
                 SettingsSection.entries.forEach { section ->
                     val isHidden = section == SettingsSection.SMART_HOME
                     if (isHidden && !smartHomeUnlocked) return@forEach
+                    if (section == SettingsSection.RANGE && !rangeVisible) return@forEach
                     RailItem(
                         section = section,
                         isActive = section == selected,
@@ -2428,28 +2446,6 @@ private fun ServiceSection(
         }
     }
 
-    // Autostart status card
-    SectionHeader(text = stringResource(R.string.settings_autostart_header))
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = CardSurfaceElevated),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            SettingStatusRow(
-                title = if (state.lastBootInfo != null) {
-                    stringResource(R.string.settings_autostart_recorded, state.lastBootInfo!!)
-                } else {
-                    stringResource(R.string.settings_autostart_not_recorded)
-                },
-                description = stringResource(R.string.settings_autostart_desc),
-                ok = state.lastBootInfo != null,
-                buttonLabel = stringResource(R.string.settings_autostart_open_button),
-                onClick = { com.bydmate.app.util.AutostartScreen.open(context) },
-            )
-        }
-    }
-
     // Data management card
     SectionHeader(text = stringResource(R.string.settings_app_data_header))
     Card(
@@ -3268,6 +3264,30 @@ private fun SavedBackupDialog(saved: SavedBackup, withKeys: Boolean, onShare: ()
 
 @Composable
 private fun AppSection(state: SettingsUiState, viewModel: SettingsViewModel) {
+    val context = LocalContext.current
+
+    // Autostart status card
+    SectionHeader(text = stringResource(R.string.settings_autostart_header))
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = CardSurfaceElevated),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            SettingStatusRow(
+                title = if (state.lastBootInfo != null) {
+                    stringResource(R.string.settings_autostart_recorded, state.lastBootInfo!!)
+                } else {
+                    stringResource(R.string.settings_autostart_not_recorded)
+                },
+                description = stringResource(R.string.settings_autostart_desc),
+                ok = state.lastBootInfo != null,
+                buttonLabel = stringResource(R.string.settings_autostart_open_button),
+                onClick = { com.bydmate.app.util.AutostartScreen.open(context) },
+            )
+        }
+    }
+
     val lang by viewModel.appLanguage.collectAsState()
     LanguageBlock(currentLang = lang, onLanguageChange = viewModel::setAppLanguage)
     val fontScale by viewModel.fontScale.collectAsState()
@@ -3311,31 +3331,7 @@ private fun AppSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         }
     }
 
-    SectionHeader(text = stringResource(R.string.settings_update_dialog_title))
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = CardSurfaceElevated),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SettingToggleRow(
-                title = stringResource(R.string.settings_update_check_toggle_label),
-                traceId = "update_check",
-                description = stringResource(R.string.settings_update_check_toggle_description),
-                checked = state.autoCheckUpdates,
-                onCheckedChange = { viewModel.setAutoCheckUpdates(it) },
-            )
-            SettingActionRow(
-                title = stringResource(R.string.settings_update_check_button),
-                description = "BYDMate v${state.appVersion}",
-                buttonLabel = stringResource(R.string.settings_update_check_button),
-                onClick = { viewModel.showUpdateDialog() },
-            )
-        }
-    }
+    UpdateSettings(state, viewModel)
 
     SectionHeader(text = stringResource(R.string.settings_donate_header))
     Card(
@@ -4292,6 +4288,7 @@ private fun RemoteDiagnosticsSection(state: SettingsUiState, viewModel: Settings
         onImport = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
         onSend = viewModel::sendRemoteDiagnosticsNow,
         onShowLogs = { showLogs = true },
+        onConfirmExpanded = viewModel::confirmRemoteDiagnosticsExpandedConsent,
     )
     if (showLogs) {
         RemoteDiagnosticLogsDialog(
@@ -4308,10 +4305,51 @@ internal fun RemoteDiagnosticsSection(
     onImport: () -> Unit,
     onSend: () -> Unit,
     onShowLogs: () -> Unit = {},
+    onConfirmExpanded: () -> Unit = {},
 ) {
+    var showConsent by rememberSaveable { mutableStateOf(false) }
     val diagnostics = state.remoteDiagnostics
     SettingSubhead(stringResource(R.string.settings_remote_diagnostics_title))
     SettingHint(text = stringResource(R.string.settings_remote_diagnostics_disclosure))
+    if (diagnostics.expandedConsent) {
+        SettingHint(text = stringResource(R.string.settings_remote_diagnostics_scope_expanded))
+    } else if (diagnostics.automatic) {
+        SettingHint(text = stringResource(R.string.settings_remote_diagnostics_scope_legacy))
+    }
+    if (!diagnostics.expandedConsent) {
+        Button(
+            onClick = { showConsent = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+        ) {
+            Text(stringResource(R.string.settings_remote_diagnostics_allow_expanded))
+        }
+    }
+    if (showConsent) {
+        AppAlertDialog(
+            onDismissRequest = { showConsent = false },
+            title = { Text(stringResource(R.string.settings_remote_diagnostics_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(R.string.settings_remote_diagnostics_confirm_body),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showConsent = false }) {
+                    Text(stringResource(R.string.settings_config_restore_confirm_cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onConfirmExpanded()
+                    showConsent = false
+                }) {
+                    Text(stringResource(R.string.settings_remote_diagnostics_allow_expanded))
+                }
+            },
+        )
+    }
     SettingToggleRow(
         title = stringResource(R.string.settings_remote_diagnostics_auto),
         traceId = "remote_diagnostics_automatic",
@@ -4375,29 +4413,35 @@ internal fun RemoteDiagnosticLogsDialog(diagnostics: RemoteDiagnosticsState, onD
             { TextButton(onClick = { selectedId = null }) { Text(stringResource(R.string.settings_remote_diagnostics_logs_batch)) } }
         } else null,
         text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_help)) }
-                if (selectedId != null && selected == null) {
-                    item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_removed)) }
-                }
-                if (selected != null) {
-                    remoteDiagnosticLogDetail(selected, dateFormat)
-                } else if (diagnostics.logs.isEmpty()) {
-                    item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_empty)) }
-                } else {
-                    items(diagnostics.logs, key = { it.batchId }) { batch ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth().clickable { selectedId = batch.batchId }.padding(vertical = 6.dp),
-                        ) {
-                            Text(dateFormat.format(java.util.Date(batch.createdAtMs)), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                "${remoteDiagnosticStatusLabel(batch.status)} · " +
-                                    stringResource(R.string.settings_remote_diagnostics_logs_events, batch.eventCount),
-                                color = TextSecondary, fontSize = 12.sp,
-                            )
+            key(selectedId) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_help)) }
+                    if (selectedId != null && selected == null) {
+                        item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_removed)) }
+                    }
+                    if (selected != null) {
+                        remoteDiagnosticLogDetail(selected, dateFormat)
+                    } else if (diagnostics.logs.isEmpty()) {
+                        item { SettingHint(text = stringResource(R.string.settings_remote_diagnostics_logs_empty)) }
+                    } else {
+                        items(diagnostics.logs, key = { it.batchId }) { batch ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) { selectedId = batch.batchId }
+                                    .padding(vertical = 6.dp),
+                            ) {
+                                Text(dateFormat.format(java.util.Date(batch.createdAtMs)), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${remoteDiagnosticStatusLabel(batch.status)} · " +
+                                        stringResource(R.string.settings_remote_diagnostics_logs_events, batch.eventCount),
+                                    color = TextSecondary, fontSize = 12.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -4436,13 +4480,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.remoteDiagnosticLogDe
 
 @Composable
 private fun RemoteDiagnosticLogLine(event: RemoteDiagnosticLogEvent) {
-    Text(
-        buildString {
-            append(event.type).append(" @").append(event.atMs)
-            event.fields.forEach { (key, value) -> append("  ").append(key).append('=').append(value) }
-        },
-        color = TextSecondary, fontSize = 12.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-    )
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = "${event.type} @${event.atMs}",
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = event.fields.entries.joinToString("\n") { (key, value) -> "$key=$value" },
+            color = TextSecondary,
+            fontSize = 12.sp,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+        )
+    }
 }
 
 @Composable
@@ -4455,3 +4506,143 @@ private fun remoteDiagnosticStatusLabel(status: String): String = stringResource
         else -> R.string.settings_remote_diagnostics_queued
     },
 )
+
+
+@Composable
+private fun UpdateSettings(state: SettingsUiState, viewModel: SettingsViewModel) {
+    val route = viewModel.updateRoute
+    val privateStatus = viewModel.privateUpdates?.state?.collectAsStateWithLifecycle()?.value
+    SectionHeader(text = stringResource(R.string.settings_update_dialog_title))
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = CardSurfaceElevated),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (route == UpdateRoute.Disabled) {
+                Text(stringResource(R.string.private_update_disabled), color = TextSecondary)
+            } else {
+                SettingToggleRow(
+                    title = stringResource(
+                        if (route == UpdateRoute.Private) R.string.private_update_auto_title
+                        else R.string.settings_update_check_toggle_label,
+                    ),
+                    traceId = "update_check",
+                    description = stringResource(
+                        if (route == UpdateRoute.Private) R.string.private_update_auto_description
+                        else R.string.settings_update_check_toggle_description,
+                    ),
+                    checked = state.autoCheckUpdates,
+                    onCheckedChange = viewModel::setAutoCheckUpdates,
+                )
+                val description = when (privateStatus) {
+                    is PrivateUpdateState.Available -> stringResource(
+                        R.string.settings_update_available_version, privateStatus.manifest.versionName,
+                    )
+                    is PrivateUpdateState.Ready -> stringResource(
+                        R.string.private_update_ready, privateStatus.manifest.versionName,
+                    )
+                    is PrivateUpdateState.Installed -> stringResource(
+                        R.string.private_update_installed, privateStatus.versionName,
+                    )
+                    else -> "BYDMate v${state.appVersion}"
+                }
+                SettingActionRow(
+                    title = stringResource(
+                        if (route == UpdateRoute.Private) R.string.private_update_manual_title
+                        else R.string.settings_update_check_button,
+                    ),
+                    description = description,
+                    buttonLabel = stringResource(R.string.settings_update_check_button),
+                    onClick = viewModel::showUpdateDialog,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PrivateUpdateDialog(
+    status: PrivateUpdateState,
+    onAction: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val action = when (status) {
+        PrivateUpdateState.Idle -> R.string.settings_update_check_now_button
+        is PrivateUpdateState.Available -> R.string.private_update_download
+        is PrivateUpdateState.Ready, PrivateUpdateState.InstallerUnavailable -> R.string.private_update_install
+        PrivateUpdateState.PermissionRequired -> R.string.private_update_open_settings
+        PrivateUpdateState.TransferFailed, PrivateUpdateState.Unreachable, PrivateUpdateState.VerificationFailed ->
+            R.string.settings_update_retry_button
+        else -> null
+    }
+    val downloading = status is PrivateUpdateState.Downloading
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringResource(R.string.settings_update_dialog_title),
+                modifier = Modifier.semantics { heading() },
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val message = when (status) {
+                    PrivateUpdateState.Idle -> null
+                    PrivateUpdateState.Checking -> stringResource(R.string.settings_update_checking)
+                    PrivateUpdateState.UpToDate -> stringResource(R.string.settings_update_up_to_date)
+                    PrivateUpdateState.Unreachable -> stringResource(R.string.private_update_unreachable)
+                    PrivateUpdateState.TransferFailed -> stringResource(R.string.private_update_transfer_failed)
+                    PrivateUpdateState.VerificationFailed -> stringResource(R.string.private_update_verify_failed)
+                    PrivateUpdateState.PermissionRequired -> stringResource(R.string.private_update_permission)
+                    PrivateUpdateState.PreparingInstaller -> stringResource(R.string.private_update_preparing)
+                    PrivateUpdateState.WaitingForInstaller -> stringResource(R.string.private_update_waiting)
+                    PrivateUpdateState.InstallerUnavailable -> stringResource(R.string.private_update_installer_unavailable)
+                    is PrivateUpdateState.Available -> stringResource(
+                        R.string.settings_update_available_version, status.manifest.versionName,
+                    )
+                    is PrivateUpdateState.Ready -> stringResource(
+                        R.string.private_update_ready, status.manifest.versionName,
+                    )
+                    is PrivateUpdateState.Installed -> stringResource(R.string.private_update_installed, status.versionName)
+                    is PrivateUpdateState.Downloading -> stringResource(
+                        R.string.settings_update_downloading, status.versionName,
+                    )
+                }
+                if (message != null) Text(message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                when (status) {
+                    is PrivateUpdateState.Available -> {
+                        Text(stringResource(R.string.private_update_size, status.manifest.apkBytes))
+                        if (status.manifest.releaseNotes.isNotBlank()) Text(status.manifest.releaseNotes)
+                    }
+                    is PrivateUpdateState.Ready -> if (status.installNotCompleted) {
+                        Text(stringResource(R.string.private_update_install_incomplete))
+                    }
+                    is PrivateUpdateState.Downloading -> {
+                        LinearProgressIndicator(
+                            progress = { status.percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(stringResource(R.string.update_downloading_progress, status.percent))
+                    }
+                    else -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            if (action != null) Button(onClick = onAction) { Text(stringResource(action)) }
+        },
+        dismissButton = {
+            TextButton(onClick = if (downloading) onCancel else onDismiss) {
+                Text(stringResource(if (downloading) R.string.private_update_cancel else R.string.settings_update_close_button))
+            }
+        },
+    )
+}

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Battery6Bar
@@ -64,23 +65,34 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bydmate.app.R
 import com.bydmate.app.data.nativestack.VehicleKind
 import com.bydmate.app.domain.calculator.Trend
+import com.bydmate.app.domain.usage.RealRange
+import com.bydmate.app.ui.dashboard.HybridPetrolPresentation
+import com.bydmate.app.ui.dashboard.petrolLitresText
+import com.bydmate.app.ui.dashboard.petrolRateText
 import com.bydmate.app.voice.VoiceStage
 import com.bydmate.app.voice.VoiceStageLabels
 import com.bydmate.app.voice.VoiceStatus
@@ -120,8 +132,22 @@ fun FloatingWidgetView(
     kind: VehicleKind = VehicleKind.EV,
     fuelPercent: Int? = null,
     fuelRangeKm: Int? = null,
+    petrol: HybridPetrolPresentation? = null,
+    realRange: RealRange? = null,
+    onOpenPetrolDetail: (() -> Unit)? = null,
 ) {
     val showFuel = widgetShowsFuel(kind)
+    val rangeLines = if (showFuel) {
+        val t = WidgetRangeTemplates(
+            headline = stringResource(R.string.widget_range_headline),
+            parts = stringResource(R.string.widget_range_parts),
+            band = stringResource(R.string.widget_range_band),
+            battery = stringResource(R.string.widget_range_battery),
+            petrol = stringResource(R.string.widget_range_petrol),
+            lastKnown = stringResource(R.string.widget_range_last_known),
+        )
+        widgetRangeLines(realRange, t)
+    } else null
     val status = widgetStatus(soc, voltage12v)
     val borderColor = widgetBorderColor(status)
     val snakeColor = when (status) {
@@ -148,47 +174,123 @@ fun FloatingWidgetView(
     }
 
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
-        Column(
+        val actionLabel = stringResource(R.string.dashboard_petrol_open_detail)
+        val openDetails = if (showFuel && onOpenPetrolDetail != null && mode != WidgetPanelMode.VOICE) {
+            Modifier.semantics {
+                role = Role.Button
+                onClick(label = actionLabel) {
+                    onOpenPetrolDetail()
+                    true
+                }
+            }
+        } else Modifier
+        Box(
             modifier = Modifier
+                .then(openDetails)
                 .alpha(alpha.coerceIn(0.3f, 1.0f))
                 .size(width = WidgetStyle.WIDTH_DP.dp, height = WidgetStyle.HEIGHT_DP.dp)
                 .shadow(elevation = 6.dp, shape = shape)
                 .background(WidgetStyle.surface.copy(alpha = WidgetStyle.SURFACE_ALPHA), shape)
                 .then(borderModifier)
                 .padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             if (mode == WidgetPanelMode.VOICE) {
                 VoiceStatusPanel(voice)
             } else {
-                RowTrip(
-                    sessionStartedAt = sessionStartedAt,
-                    tripDistanceKm = tripDistanceKm,
-                    soc = soc,
-                    rangeKm = rangeKm,
-                    fuelPercent = if (showFuel) fuelPercent else null,
-                    showFuel = showFuel,
-                )
-                WidgetDivider()
-                // First 300 m of an active session: the trend stat is still based on the
-                // PREVIOUS trip's buffer (current trip hasn't moved enough to enter the
-                // 2-km short window yet). A confident DOWN/UP arrow here would imply
-                // "your driving right now is going green/red", which misleads the user
-                // when they've just started or are idle. Suppress the trend until they've
-                // actually driven 300 m — by then the buffer has fresh rows for this trip.
-                // The numeric value still renders (Trend.NONE colors it secondary gray) so
-                // the user can still eyeball range, just without a confident verdict.
-                val effectiveTrend = if (
-                    sessionStartedAt != null &&
-                    (tripDistanceKm ?: 0.0) < TRIP_DISTANCE_TREND_THRESHOLD_KM
-                ) Trend.NONE else trend
-                RowEnergy(
-                    soc = soc, rangeKm = rangeKm, consumption = consumption, trend = effectiveTrend,
-                    fuelRangeKm = if (showFuel) fuelRangeKm else null, showFuel = showFuel,
-                )
-                WidgetDivider()
-                RowService(insideTemp = insideTemp, batTemp = batTemp, voltage12v = voltage12v)
+                val rows: @Composable (Boolean) -> Unit = { showParts ->
+                    RowTrip(
+                        sessionStartedAt = sessionStartedAt,
+                        tripDistanceKm = tripDistanceKm,
+                        soc = soc,
+                        rangeKm = rangeKm,
+                        fuelPercent = if (showFuel) fuelPercent else null,
+                        showFuel = showFuel,
+                    )
+                    WidgetDivider()
+                    // First 300 m of an active session: the trend stat is still based on the
+                    // PREVIOUS trip's buffer (current trip hasn't moved enough to enter the
+                    // 2-km short window yet). A confident DOWN/UP arrow here would imply
+                    // "your driving right now is going green/red", which misleads the user
+                    // when they've just started or are idle. Suppress the trend until they've
+                    // actually driven 300 m — by then the buffer has fresh rows for this trip.
+                    // The numeric value still renders (Trend.NONE colors it secondary gray) so
+                    // the user can still eyeball range, just without a confident verdict.
+                    val effectiveTrend = if (
+                        sessionStartedAt != null &&
+                        (tripDistanceKm ?: 0.0) < TRIP_DISTANCE_TREND_THRESHOLD_KM
+                    ) Trend.NONE else trend
+                    RowEnergy(
+                        soc = soc, rangeKm = rangeKm, consumption = consumption, trend = effectiveTrend,
+                        fuelRangeKm = if (showFuel) fuelRangeKm else null, showFuel = showFuel,
+                        rangeLines = rangeLines, showParts = showParts,
+                    )
+                    WidgetDivider()
+                    RowService(insideTemp = insideTemp, batTemp = batTemp, voltage12v = voltage12v)
+                }
+                if (showFuel) {
+                    val context = LocalContext.current
+                    val value = if (petrol?.litresPer100Km != null) petrol.petrolRateText(context)
+                        else petrol.petrolLitresText(context)
+                    val line = stringResource(R.string.widget_petrol_this_drive_value, value)
+                    HybridWidgetRows(line, widgetPartsLine(rangeLines), rows)
+                } else {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                        rows(true)
+                    }
+                }
             }
+        }
+    }
+}
+
+/** Secondary line under the hero range: the battery and petrol parts, or the last-known note. */
+internal fun widgetPartsLine(lines: WidgetRangeLines?): String? = when {
+    lines == null -> null
+    lines.parts == null -> if (lines.lastKnown) lines.lastKnownText else null
+    lines.lastKnown -> "${lines.lastKnownText} · ${lines.parts}"
+    else -> lines.parts
+}
+
+/** True when rows of these natural heights fit in [maxHeight] without clipping. */
+internal fun widgetRowsFit(rowHeights: List<Int>, maxHeight: Int): Boolean = rowHeights.sum() <= maxHeight
+
+/**
+ * Give the original rows priority. The range parts line goes first when the rows do not fit,
+ * then petrol is placed only if its full label and value fit.
+ */
+@Composable
+private fun HybridWidgetRows(petrolLine: String, partsLine: String?, rows: @Composable (Boolean) -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val style = WidgetNumberStyle.copy(color = WidgetStyle.textPrimary, fontSize = 12.sp)
+    val partsStyle = WidgetNumberStyle.copy(fontSize = 12.sp)
+    SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        // Probe the rows without the parts line, then add its height back. The probe is never placed
+        // and hidden from semantics; only the chosen variant is placed, so a dropped line is absent.
+        val probeHeight = subcompose("probe") {
+            Column(Modifier.clearAndSetSemantics {}) { rows(false) }
+        }.single().measure(Constraints(maxWidth = loose.maxWidth)).height
+        val partsHeight = partsLine?.let {
+            measurer.measure(it, style = partsStyle, softWrap = false, maxLines = 1).size.height
+        } ?: 0
+        val showParts = partsLine != null && widgetRowsFit(listOf(probeHeight, partsHeight), constraints.maxHeight)
+        val data = subcompose(if (showParts) "vehicle-full" else "vehicle-compact") { rows(showParts) }
+            .map { it.measure(loose) }
+        val spareHeight = constraints.maxHeight - data.sumOf { it.height }
+        val lineSize = measurer.measure(petrolLine, style = style, softWrap = false, maxLines = 1).size
+        val items = if (lineSize.width <= constraints.maxWidth && lineSize.height + 4.dp.roundToPx() <= spareHeight) {
+            val line = subcompose("petrol") {
+                BasicText(petrolLine, style = style, softWrap = false, maxLines = 1)
+            }.single().measure(loose)
+            // Insert after the tank and range rows, above the service readings.
+            data.take(3) + line + data.drop(3)
+        } else data
+        val positions = IntArray(items.size)
+        with(Arrangement.SpaceBetween) {
+            arrange(constraints.maxHeight, items.map { it.height }.toIntArray(), positions)
+        }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            items.forEachIndexed { index, item -> item.placeRelative(0, positions[index]) }
         }
     }
 }
@@ -336,11 +438,17 @@ private fun RowEnergy(
     trend: Trend,
     fuelRangeKm: Int? = null,
     showFuel: Boolean = false,
+    rangeLines: WidgetRangeLines? = null,
+    showParts: Boolean = true,
 ) {
     val socStatus = widgetSocStatus(soc)
     val socColor = when {
         soc == null -> WidgetStyle.textSecondary
         else -> statusTextColor(socStatus)
+    }
+    if (rangeLines != null) {
+        HybridRowEnergy(soc, socStatus, socColor, rangeLines, showParts)
+        return
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -415,6 +523,74 @@ private fun RowEnergy(
                     fontWeight = FontWeight.Medium,
                     style = WidgetNumberStyle,
                     color = if (trend == Trend.NONE) WidgetStyle.textSecondary else WidgetStyle.textPrimary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hybrid energy row: battery level, then the learned combined range with its battery and petrol
+ * parts under it. The car's fuel range and km per % are not shown here.
+ */
+@Composable
+private fun HybridRowEnergy(
+    soc: Int?,
+    socStatus: Status,
+    socColor: Color,
+    lines: WidgetRangeLines,
+    showParts: Boolean = true,
+) {
+    val description = listOfNotNull(
+        lines.headline, lines.band, lines.batteryLine, lines.petrolLine,
+        lines.lastKnownText.takeIf { lines.lastKnown },
+    ).joinToString(". ")
+    val heroColor = if (lines.lastKnown) WidgetStyle.textSecondary else WidgetStyle.textPrimary
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = soc?.let { "$it%" } ?: "—",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                style = WidgetNumberStyle,
+                color = socColor,
+            )
+            MetricWarning(socStatus)
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .semantics(mergeDescendants = true) { contentDescription = description },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = lines.valueText,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = WidgetNumberStyle,
+                    color = heroColor,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = stringResource(R.string.widget_unit_km),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = WidgetNumberStyle,
+                    color = WidgetStyle.textSecondary,
+                    modifier = Modifier.padding(bottom = 3.dp),
+                )
+            }
+            val partsLine = widgetPartsLine(lines)
+            if (showParts && partsLine != null) {
+                Text(
+                    text = partsLine,
+                    fontSize = 12.sp,
+                    style = WidgetNumberStyle,
+                    color = WidgetStyle.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

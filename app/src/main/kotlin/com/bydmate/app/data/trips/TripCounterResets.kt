@@ -1,8 +1,22 @@
 package com.bydmate.app.data.trips
 
+import com.bydmate.app.diagnostics.DiagnosticSummary
+import com.bydmate.app.diagnostics.beginAppAction
+import com.bydmate.app.diagnostics.expandedSession
+import com.bydmate.app.diagnostics.submitSummary
+import com.bydmate.app.diagnostics.AppDiagnosticAction
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
+import com.bydmate.app.diagnostics.DiagnosticOutcome
+import com.bydmate.app.diagnostics.record
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import android.util.Log
 import com.bydmate.app.data.local.entity.ChargeEntity
 import com.bydmate.app.data.repository.SettingsRepository
+import com.bydmate.app.data.repository.HybridUsageRepository
+import com.bydmate.app.data.nativestack.VehicleKind
+import com.bydmate.app.data.usage.UsageMetric
 import com.bydmate.app.service.TrackingService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +32,8 @@ import javax.inject.Singleton
 @Singleton
 class TripCounterResets @Inject constructor(
     private val settings: SettingsRepository,
+    private val usage: HybridUsageRepository? = null,
+    private val diagnosticCapture: DiagnosticLogCapture? = null,
 ) {
     private val trip1 = MutableStateFlow<TripResetState?>(null)
     private val trip2 = MutableStateFlow<TripResetState?>(null)
@@ -43,58 +59,135 @@ class TripCounterResets @Inject constructor(
         }
     }
 
-    /** Instant reset, no confirmation (approved design). Captures the live
-     *  session's current progress as the correction so the counter restarts from ~zero
-     *  immediately even mid-drive. When coverage is degraded the live partials are not a
-     *  valid pre-reset measurement: store zero corrections and mark the straddling row for
-     *  whole-row exclusion instead (counting restarts from the next trip). */
-    suspend fun reset(n: Int, now: Long = System.currentTimeMillis()) = mutex.withLock {
-        val continuous = TrackingService.liveWholeSession.value &&
-            TrackingService.sessionStartedAt.value != null
-        val state = TripResetState(
-            resetTs = now,
-            corrKm = if (continuous) TrackingService.tripDistanceKm.value ?: 0.0 else 0.0,
-            corrKwh = if (continuous) TrackingService.tripKwhConsumed.value ?: 0.0 else 0.0,
-            corrMs = TrackingService.sessionStartedAt.value?.let { now - it } ?: 0L,
-            excludeStraddling = !continuous,
-        )
-        settings.setTripResetState(n, state)
-        flow(n).value = state
-    }
+    /** Called by the existing dashboard reset action. */
+    suspend fun reset(n: Int, now: Long = System.currentTimeMillis()) = resetManual(n, now, wholeSession = false)
 
-    /** Reset that keeps the whole current ignition session. A charge recorded at service
-     *  start or by the tick retry happened while the car was asleep or parked, and the gun
-     *  blocks driving, so everything in the current session, including a Room row that
-     *  started before the anchor, is post-charge and must count whole: zero corrections,
-     *  no straddling exclusion. */
-    suspend fun resetWholeSession(n: Int, now: Long = System.currentTimeMillis()) = mutex.withLock {
-        val state = TripResetState(
-            resetTs = now,
-            corrKm = 0.0,
-            corrKwh = 0.0,
-            corrMs = 0L,
-            excludeStraddling = false,
-        )
-        settings.setTripResetState(n, state)
-        flow(n).value = state
-    }
+    suspend fun resetWholeSession(n: Int, now: Long = System.currentTimeMillis()) = resetManual(n, now, wholeSession = true)
 
-    /** Applies each counter's auto-reset mode to a just-recorded [charge] (#235).
-     *  [wholeSession] = the charge was found by catch-up (service start or tick retry),
-     *  so the current session is entirely post-charge; false = live gun-disconnect edge,
-     *  where the session may have started before the charge (manual-reset semantics). */
-    suspend fun applyAfterCharge(charge: ChargeEntity, wholeSession: Boolean) {
-        val now = System.currentTimeMillis()
-        for (n in 1..2) {
-            val mode = settings.getTripAutoResetMode(n)
-            val decision = mode.shouldReset(charge)
-            Log.i(TAG, "TripAutoReset: trip$n mode=${mode.key} charge#${charge.id} type=${charge.type} " +
-                "soc=${charge.socStart}->${charge.socEnd} origin=${if (wholeSession) "catchup" else "gun_edge"} " +
-                "-> ${if (decision) "reset" else "skip"}")
-            if (decision) {
-                if (wholeSession) resetWholeSession(n, now) else reset(n, now)
+    private suspend fun resetManual(n: Int, now: Long, wholeSession: Boolean) {
+        val state = flow(n)
+        val target = if (n == 1) "trip_1" else "trip_2"
+        val session = diagnosticCapture?.expandedSession()
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.RESET_MANUAL, target, session)
+        mutex.withLock {
+            val next = occurrence.record {
+                resetLocked(mapOf(n to settings.getTripResetState(n)), now, ResetScope(wholeSession), session)
             }
+            state.value = next.getValue(n)
         }
+    }
+
+    /** Both service paths call this after saving the completed charge. */
+    suspend fun applyAfterCharge(charge: ChargeEntity, wholeSession: Boolean, now: Long = System.currentTimeMillis()) {
+        val session = diagnosticCapture?.currentSession()
+        mutex.withLock {
+            if (charge.status != "COMPLETED" || charge.id <= 0) return@withLock
+            val end = charge.endTs ?: charge.startTs
+            if (end < charge.startTs) return@withLock
+            val id = charge.id.toString()
+            val eligible = mutableMapOf<Int, TripResetState>()
+            for (n in 1..2) {
+                if (!settings.getTripAutoResetMode(n).shouldReset(charge)) continue
+                val previous = settings.getTripResetState(n)
+                if (previous.lastChargeId == id || end <= maxOf(previous.resetTs, previous.lastChargeEndMs ?: 0L)) continue
+                eligible[n] = previous.copy(lastChargeId = id, lastChargeEndMs = end)
+            }
+            if (eligible.isEmpty()) return@withLock
+            val occurrences = eligible.keys.mapNotNull { n ->
+                diagnosticCapture?.beginAppAction(AppDiagnosticAction.RESET_AUTOMATIC,
+                    if (n == 1) "trip_1" else "trip_2", session)
+            }
+            var outcome = DiagnosticOutcome.FAILURE
+            val next = try {
+                val scope = ResetScope(
+                    wholeSession,
+                    catchUpEnd = end.takeIf { wholeSession },
+                    useCurrentDrive = wholeSession && charge.startTs == end &&
+                        charge.detectionSource?.startsWith("autoservice_") == true,
+                )
+                resetLocked(eligible, now, scope, session).also { outcome = DiagnosticOutcome.SUCCESS }
+            } catch (error: CancellationException) {
+                outcome = DiagnosticOutcome.CANCELLED
+                throw error
+            } finally {
+                if (occurrences.isNotEmpty()) withContext(NonCancellable) {
+                    occurrences.forEach { it.append(outcome) }
+                }
+            }
+            next.forEach { (n, anchor) -> flow(n).value = anchor }
+            Log.i(TAG, "TripAutoReset: charge#${charge.id}, counters=${eligible.keys}, wholeSession=$wholeSession")
+        }
+    }
+
+    private data class ResetScope(
+        val wholeSession: Boolean,
+        val catchUpEnd: Long? = null,
+        val useCurrentDrive: Boolean = false,
+    )
+
+    private suspend fun resetLocked(
+        previous: Map<Int, TripResetState>,
+        now: Long,
+        scope: ResetScope,
+        diagnosticsSession: DiagnosticLogCapture.Session?,
+    ): Map<Int, TripResetState> {
+        val hybrid = usage?.takeIf { settings.getString(SettingsRepository.KEY_VEHICLE_KIND, "") == VehicleKind.HYBRID.name }
+        suspend fun persist(anchor: TripResetState): Map<Int, TripResetState> =
+            previous.mapValues { (_, state) ->
+                anchor.copy(lastChargeId = state.lastChargeId, lastChargeEndMs = state.lastChargeEndMs)
+            }.also { states ->
+                if (states.size == 1) {
+                    val (n, anchor) = states.entries.single()
+                    settings.setTripResetState(n, anchor)
+                } else settings.setTripResetStates(states)
+            }
+
+        val result = runCatching {
+            when {
+                hybrid != null && !scope.wholeSession -> hybrid.withResetCut(now) { cut ->
+                    val anchor = HybridTripReset.fromCut(cut)
+                    val distance = anchor?.metrics?.get(UsageMetric.DISTANCE)?.subtotal
+                    val electric = anchor?.metrics?.get(UsageMetric.ELECTRICITY)?.subtotal
+                    val duration = anchor?.metrics?.get(UsageMetric.DURATION)?.subtotal
+                    persist(TripResetState(now, distance?.amount ?: 0.0, electric?.amount ?: 0.0,
+                        duration?.amount?.toLong() ?: 0L, excludeStraddling = anchor == null, hybridCut = anchor))
+                }
+                scope.wholeSession -> {
+                    // The autoservice row can be stamped at discovery, after the post-charge drive started.
+                    val drive = if (scope.useCurrentDrive) hybrid?.snapshot()?.currentDrive else null
+                    val driveId = drive?.takeIf { it.completedAtMs == null && it.currentLegId != null }?.driveId
+                    persist(TripResetState(now, 0.0, 0.0, 0L,
+                        usageResetTs = scope.catchUpEnd.takeIf { hybrid != null }, usageWholeDriveId = driveId))
+                }
+                else -> {
+                    val started = TrackingService.sessionStartedAt.value
+                    val continuous = TrackingService.liveWholeSession.value && started != null
+                    persist(TripResetState(
+                        resetTs = now,
+                        corrKm = if (continuous) TrackingService.tripDistanceKm.value ?: 0.0 else 0.0,
+                        corrKwh = if (continuous) TrackingService.tripKwhConsumed.value ?: 0.0 else 0.0,
+                        corrMs = started?.let { now - it } ?: 0L,
+                        excludeStraddling = !continuous,
+                    ))
+                }
+            }
+        }.getOrElse { error ->
+            if (hybrid != null && error is Exception) {
+                diagnosticCapture?.submitSummary(diagnosticsSession,
+                    DiagnosticSummary("hybrid.summary", "reset", DiagnosticOutcome.from(error).wire, "reset_failed"))
+            }
+            throw error
+        }
+        if (hybrid != null) {
+            val category = when {
+                scope.wholeSession -> "whole_session"
+                result.values.first().hybridCut != null -> "cut_pinned"
+                else -> "cut_unavailable"
+            }
+            val outcome = if (category == "cut_unavailable") "skipped" else "success"
+            diagnosticCapture?.submitSummary(diagnosticsSession, DiagnosticSummary("hybrid.summary", "reset", outcome, category))
+        }
+        return result
     }
 
     private companion object {

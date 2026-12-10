@@ -15,6 +15,35 @@ interface TripDao {
     @Update
     suspend fun update(trip: TripEntity)
 
+    /** Apply prices only while every trip input used by the calculation is unchanged. */
+    @Query("""UPDATE trips SET cost = :cost, fuel_cost = :fuelCost
+        WHERE id = :id AND start_ts = :startTs AND kwh_consumed IS :kwh
+          AND fuel_liters IS :liters AND cost IS :oldCost AND fuel_cost IS :oldFuelCost""")
+    suspend fun updatePricesIfUnchanged(
+        id: Long, startTs: Long, kwh: Double?, liters: Double?, oldCost: Double?,
+        oldFuelCost: Double?, cost: Double?, fuelCost: Double?,
+    ): Int
+
+    /** Attach only counter-owned fields while the selected trip boundaries remain current. */
+    @Query("""UPDATE trips SET
+        fuel_liters = CASE WHEN fuel_liters IS NULL AND fuel_total_start IS NULL AND fuel_total_end IS NULL THEN :liters ELSE fuel_liters END,
+        fuel_total_start = CASE WHEN fuel_liters IS NULL AND fuel_total_start IS NULL AND fuel_total_end IS NULL THEN :fuelStart ELSE fuel_total_start END,
+        fuel_total_end = CASE WHEN fuel_liters IS NULL AND fuel_total_start IS NULL AND fuel_total_end IS NULL THEN :fuelEnd ELSE fuel_total_end END,
+        hev_km = CASE WHEN hev_km IS NULL AND mileage_hev_start IS NULL AND mileage_hev_end IS NULL THEN :hevKm ELSE hev_km END,
+        mileage_hev_start = CASE WHEN hev_km IS NULL AND mileage_hev_start IS NULL AND mileage_hev_end IS NULL THEN :hevStart ELSE mileage_hev_start END,
+        mileage_hev_end = CASE WHEN hev_km IS NULL AND mileage_hev_start IS NULL AND mileage_hev_end IS NULL THEN :hevEnd ELSE mileage_hev_end END
+        WHERE id = :id AND source = 'energydata' AND start_ts = :startTs
+          AND end_ts = :endTs AND distance_km IS :distanceKm
+          AND ((fuel_liters IS NULL AND fuel_total_start IS NULL AND fuel_total_end IS NULL)
+            OR (hev_km IS NULL AND mileage_hev_start IS NULL AND mileage_hev_end IS NULL))""")
+    suspend fun attachCountersIfUnchanged(id: Long, startTs: Long, endTs: Long, distanceKm: Double?,
+        liters: Double?, hevKm: Double?, fuelStart: Double?, fuelEnd: Double?, hevStart: Double?, hevEnd: Double?): Int
+
+    @Query("""UPDATE trips SET fuel_covered_ms = :coveredMs
+        WHERE id = :id AND fuel_covered_ms IS NULL AND fuel_liters IS NOT NULL
+          AND fuel_total_start IS :fuelStart AND fuel_total_end IS :fuelEnd""")
+    suspend fun setFuelCoverageIfCountersMatch(id: Long, fuelStart: Double?, fuelEnd: Double?, coveredMs: Long): Int
+
     @Query("SELECT * FROM trips ORDER BY start_ts DESC")
     fun getAll(): Flow<List<TripEntity>>
 
@@ -55,7 +84,7 @@ interface TripDao {
      */
     @Query("""
         SELECT * FROM trips
-        WHERE source = 'energydata' AND fuel_total_start IS NULL AND end_ts IS NOT NULL
+        WHERE source = 'energydata' AND (fuel_total_start IS NULL OR mileage_hev_start IS NULL) AND end_ts IS NOT NULL
           AND start_ts >= :sinceTs
     """)
     suspend fun getEnergyDataTripsWithoutCounters(sinceTs: Long): List<TripEntity>
@@ -109,7 +138,9 @@ interface TripDao {
 
     /** Odometer fill that never overwrites: a row whose odometer became known meanwhile is left alone. */
     @Query("""
-        UPDATE trips SET odometer_start_km = :startKm, odometer_end_km = :endKm
+        UPDATE trips SET odometer_start_km = :startKm, odometer_end_km = :endKm,
+            odometer_start_provenance = CASE WHEN :startKm IS NULL THEN 'missing' ELSE 'inferred' END,
+            odometer_end_provenance = CASE WHEN :endKm IS NULL THEN 'missing' ELSE 'observed' END
         WHERE id = :id AND odometer_start_km IS NULL AND odometer_end_km IS NULL
     """)
     suspend fun fillOdometerIfEmpty(id: Long, startKm: Double?, endKm: Double?): Int
@@ -197,6 +228,18 @@ interface TripDao {
         """
     )
     fun observeCounterStats(from: Long, sessionStart: Long): Flow<TripCounterStats>
+    /** Attach measured coverage without replacing unrelated columns from a stale entity. */
+    @Query("""UPDATE trips SET usage_drive_id = :driveId, usage_leg_id = :legId,
+        fuel_covered_km = :fuelKm, fuel_covered_ms = :fuelMs,
+        electric_covered_km = :electricKm, electric_covered_ms = :electricMs,
+        usage_coverage_flags = :flags WHERE id = :id
+        AND (usage_drive_id IS NULL OR usage_drive_id = :driveId)
+        AND (usage_leg_id IS NULL OR usage_leg_id = :legId)""")
+    suspend fun attachUsageCoverage(id: Long, driveId: String, legId: String, fuelKm: Double?, fuelMs: Long?, electricKm: Double?, electricMs: Long?, flags: Long?): Int
+    @Query("SELECT COUNT(*) FROM trips WHERE usage_drive_id = :driveId AND usage_leg_id = :legId AND id != :tripId")
+    suspend fun countOtherTripsWithUsageIdentity(driveId: String, legId: String, tripId: Long): Int
+
+
 }
 
 data class TripSummary(

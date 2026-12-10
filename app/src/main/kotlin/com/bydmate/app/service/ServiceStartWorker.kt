@@ -1,5 +1,10 @@
 package com.bydmate.app.service
 
+import com.bydmate.app.BYDMateApp
+import com.bydmate.app.diagnostics.AppDiagnosticAction
+import com.bydmate.app.diagnostics.beginAppAction
+import com.bydmate.app.diagnostics.record
+import kotlinx.coroutines.CancellationException
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -27,6 +32,7 @@ class ServiceStartWorker(
     }
 
     override suspend fun doWork(): Result {
+        if (TrackingService.restoreInProgress) return Result.retry()
         Log.i(TAG, "Starting TrackingService via WorkManager")
         ChainLog.append(applicationContext, "Worker doWork started")
         val trigger = AutostartTrace.workerTrigger(inputData.getString(AutostartTrace.KEY_WORKER_SOURCE))
@@ -35,11 +41,16 @@ class ServiceStartWorker(
                 putExtra("onBoot", true)
                 putExtra(AutostartTrace.EXTRA_TRIGGER, trigger)
             }
-            ContextCompat.startForegroundService(applicationContext, intent)
+            val capture = (applicationContext as? BYDMateApp)?.diagnosticCapture
+            capture?.beginAppAction(AppDiagnosticAction.TRACKING_START, "tracking_service").record {
+                ContextCompat.startForegroundService(applicationContext, intent)
+            }
             ChainLog.append(applicationContext, "startForegroundService OK")
             Log.i(TAG, "startForegroundService OK")
             Trace.event(TraceArea.APP, "start-worker", "trigger" to trigger, "attempt" to runAttemptCount, "result" to "ok")
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ChainLog.append(applicationContext, "startForegroundService FAILED: ${e.message}")
             Log.e(TAG, "Failed to start TrackingService: ${e.message}", e)

@@ -1,5 +1,6 @@
 package com.bydmate.app.di
 
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
 import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -406,6 +407,73 @@ object AppModule {
         }
     }
 
+    internal val MIGRATION_23_24 = object : Migration(23, 24) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE last_state ADD COLUMN on_total_elec REAL")
+            db.execSQL("ALTER TABLE last_state ADD COLUMN on_soc INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN odometer_start_provenance TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN odometer_end_provenance TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN fuel_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN electric_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN engine_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN engine_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN engine_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN usage_drive_id TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN usage_leg_id TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN fuel_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN fuel_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN electric_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN electric_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN usage_coverage_flags INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_reset_source TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_fuel_known_subtotal REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_fuel_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_fuel_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_fuel_missing_interval INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_fuel_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_electric_known_subtotal REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_electric_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_electric_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_electric_missing_interval INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_electric_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_engine_distance_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_engine_distance_covered_km REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_engine_distance_covered_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_engine_distance_provenance TEXT")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_engine_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_distance_known_subtotal REAL")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_duration_ms INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_distance_missing_interval INTEGER")
+            db.execSQL("ALTER TABLE trips ADD COLUMN observed_duration_missing_interval INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_trips_usage_drive_id_usage_leg_id ON trips (usage_drive_id, usage_leg_id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_trips_end_ts ON trips (end_ts)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `driving_usage_windows` (`id` TEXT NOT NULL, `profile_id` TEXT NOT NULL, `drive_id` TEXT NOT NULL, `source` TEXT NOT NULL, `start_ts` INTEGER NOT NULL, `end_ts` INTEGER NOT NULL, `start_monotonic_ms` INTEGER, `end_monotonic_ms` INTEGER, `observation_run_id` TEXT, `distance_km` REAL NOT NULL, `observed_ms` INTEGER NOT NULL, `low_km` REAL NOT NULL, `medium_km` REAL NOT NULL, `high_km` REAL NOT NULL, `stationary_ms` INTEGER NOT NULL, `moving_ms` INTEGER NOT NULL, `mean_moving_speed_kmh` REAL, `temperature_sum_c_ms` REAL, `temperature_ms` INTEGER NOT NULL, `soc_start` INTEGER, `soc_end` INTEGER, `min_soc` INTEGER, `max_soc` INTEGER, `drive_completed` INTEGER NOT NULL DEFAULT 0, `fuel_liters` REAL, `electric_kwh` REAL, `energy_provenance` TEXT NOT NULL, `quality_flags` INTEGER NOT NULL, `policy_version` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_driving_usage_windows_drive_id` ON `driving_usage_windows` (`drive_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_driving_usage_windows_start_ts` ON `driving_usage_windows` (`start_ts`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_driving_usage_windows_end_ts` ON `driving_usage_windows` (`end_ts`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_driving_usage_windows_profile_id_drive_id_source_start_ts_end_ts` ON `driving_usage_windows` (`profile_id`, `drive_id`, `source`, `start_ts`, `end_ts`)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `usage_checkpoints` (`drive_id` TEXT NOT NULL, `leg_id` TEXT NOT NULL, `installation_id` TEXT NOT NULL, `generation` INTEGER NOT NULL, `profile_id` TEXT, `start_ts` INTEGER NOT NULL, `end_ts` INTEGER, `odometer_start_km` REAL, `odometer_end_km` REAL, `odometer_start_provenance` TEXT NOT NULL, `odometer_end_provenance` TEXT NOT NULL, `status` TEXT NOT NULL, `recording_source` TEXT NOT NULL DEFAULT 'unknown', `last_producer_ms` INTEGER, `last_wall_ts` INTEGER, `fuel_first_counter` REAL, `fuel_last_counter` REAL, `fuel_known_subtotal` REAL, `fuel_covered_km` REAL, `fuel_covered_ms` INTEGER, `fuel_missing_interval` INTEGER NOT NULL DEFAULT 0, `fuel_ownership` TEXT NOT NULL, `fuel_owning_trip_id` INTEGER, `electric_first_counter` REAL, `electric_last_counter` REAL, `electric_known_subtotal` REAL, `electric_covered_km` REAL, `electric_covered_ms` INTEGER, `electric_missing_interval` INTEGER NOT NULL DEFAULT 0, `electric_ownership` TEXT NOT NULL, `electric_owning_trip_id` INTEGER, `engine_distance_start` REAL, `engine_distance_end` REAL, `engine_distance_amount` REAL, `engine_distance_covered_km` REAL, `engine_distance_covered_ms` INTEGER, `engine_distance_provenance` TEXT NOT NULL, `latest_soc` INTEGER, `latest_rpm` INTEGER, `latest_fuel_counter` REAL, `low_km` REAL, `medium_km` REAL, `high_km` REAL, `stationary_ms` INTEGER, `moving_ms` INTEGER, `temperature_sum_c_ms` REAL, `temperature_ms` INTEGER, `fresh_rpm_count` INTEGER NOT NULL DEFAULT 0, `fresh_fuel_count` INTEGER NOT NULL DEFAULT 0, `fresh_soc_count` INTEGER NOT NULL DEFAULT 0, `fresh_hev_count` INTEGER NOT NULL DEFAULT 0, `sampling_gap_count` INTEGER NOT NULL DEFAULT 0, `rejection_counts_json` TEXT NOT NULL DEFAULT '{}', `last_rejection_reason` TEXT, `observation_run_id` TEXT, PRIMARY KEY(`drive_id`, `leg_id`))")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN frame_revision INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN frame_writer_id TEXT")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN frame_base_revision INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN frame_base_writer_id TEXT")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN distance_known_subtotal REAL")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN observed_duration_ms INTEGER")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN distance_missing_interval INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN duration_missing_interval INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN fuel_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN electric_distance_matched_amount REAL")
+            db.execSQL("ALTER TABLE usage_checkpoints ADD COLUMN engine_distance_matched_amount REAL")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_checkpoints_drive_id` ON `usage_checkpoints` (`drive_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_checkpoints_start_ts` ON `usage_checkpoints` (`start_ts`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_checkpoints_end_ts` ON `usage_checkpoints` (`end_ts`)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `usage_coverage_gaps` (`id` TEXT NOT NULL, `profile_id` TEXT, `drive_id` TEXT NOT NULL, `start_ts` INTEGER NOT NULL, `end_ts` INTEGER NOT NULL, `affected_metrics` INTEGER NOT NULL, `reason` TEXT NOT NULL, `related_trip_id` INTEGER, `leg_id` TEXT, `recording_source` TEXT, `installation_id` TEXT, `odometer_start_km` REAL, `odometer_end_km` REAL, `odometer_start_provenance` TEXT, `odometer_end_provenance` TEXT, PRIMARY KEY(`id`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_coverage_gaps_drive_id` ON `usage_coverage_gaps` (`drive_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_coverage_gaps_start_ts` ON `usage_coverage_gaps` (`start_ts`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_usage_coverage_gaps_end_ts` ON `usage_coverage_gaps` (`end_ts`)")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase {
@@ -421,7 +489,31 @@ object AppModule {
 
     /** Every production migration: the app database and a restored archive of an older schema share them. */
     fun withMigrations(builder: RoomDatabase.Builder<AppDatabase>): RoomDatabase.Builder<AppDatabase> =
-        builder.addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23)
+        builder.addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
+
+    @Provides
+    @Singleton
+    fun provideHybridUsageRepository(
+        db: AppDatabase,
+        bridge: com.bydmate.app.data.repository.UsageLiveBridge,
+        diagnosticCapture: DiagnosticLogCapture,
+    ): com.bydmate.app.data.repository.HybridUsageRepository =
+        com.bydmate.app.data.repository.HybridUsageRepository(db, bridge, diagnosticCapture = diagnosticCapture)
+
+    // Hilt supplies each dependency of the service binding factory.
+    @Provides
+    @Suppress("LongParameterList")
+    fun provideUsageTrackingServiceBindingFactory(
+        @ApplicationContext context: Context,
+        db: AppDatabase,
+        profiles: com.bydmate.app.data.repository.UsageProfileRepository,
+        recorder: TripRecorder,
+        bridge: com.bydmate.app.data.repository.UsageLiveBridge,
+        diagnosticCapture: DiagnosticLogCapture,
+        rates: com.bydmate.app.data.repository.RealRangeRatesStore,
+    ): com.bydmate.app.service.UsageTrackingServiceBindingFactory =
+        com.bydmate.app.service.UsageTrackingServiceBindingFactory(context, db, profiles, recorder, bridge,
+            diagnosticCapture = diagnosticCapture, rates = rates)
 
     @Provides fun provideTripDao(db: AppDatabase): TripDao = db.tripDao()
     @Provides fun provideTripPointDao(db: AppDatabase): TripPointDao = db.tripPointDao()
@@ -561,6 +653,8 @@ object AppModule {
     @Singleton
     @Suppress("LongParameterList") // one parameter per injected dependency
     fun provideTripRecorder(
+        @ApplicationContext context: Context,
+        db: AppDatabase,
         tripDao: TripDao,
         lastStateDao: LastStateDao,
         energyDataReader: EnergyDataReader,
@@ -574,6 +668,7 @@ object AppModule {
         deadDetector = deadDetector,
         batteryCapacityKwh = { settingsRepository.getBatteryCapacity() },
         kind = { vehicleKindMonitor.kind.value },
+        writeHybridTrip = { trip -> com.bydmate.app.data.usage.UsageTripWriter(db) { com.bydmate.app.data.repository.AdaptiveUsageRepository.installationId(context) }.insert(trip) },
     )
 
     @Provides
@@ -635,12 +730,15 @@ object AppModule {
         @ApplicationContext ctx: Context,
         db: AppDatabase,
         strings: com.bydmate.app.util.AppStrings,
+        usageLiveBridge: com.bydmate.app.data.repository.UsageLiveBridge,
+        diagnosticCapture: DiagnosticLogCapture,
     ): BackupManager = BackupManager(
         context = ctx,
         appDatabase = db,
         strings = strings,
-        prefsFileNames = BackupManager.PREFS_FILES,
-        excludedPrefsKeys = BackupManager.EXCLUDED_PREFS_KEYS,
+        preferences = BackupManager.PreferenceSelection(BackupManager.PREFS_FILES, BackupManager.EXCLUDED_PREFS_KEYS),
+        usageLiveBridge = usageLiveBridge,
+        diagnosticCapture = diagnosticCapture,
     )
 
     @Provides

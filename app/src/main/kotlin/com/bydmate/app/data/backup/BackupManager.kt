@@ -1,5 +1,13 @@
 package com.bydmate.app.data.backup
 
+import com.bydmate.app.diagnostics.beginAppAction
+import com.bydmate.app.diagnostics.submitLifecycle
+import com.bydmate.app.diagnostics.AppActionOccurrence
+import com.bydmate.app.diagnostics.AppDiagnosticAction
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
+import com.bydmate.app.diagnostics.DiagnosticOutcome
+import com.bydmate.app.diagnostics.record
+import kotlinx.coroutines.runBlocking
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
@@ -13,9 +21,11 @@ import com.bydmate.app.cluster.ClusterProjectionManager
 import com.bydmate.app.data.automation.AutomationEngine
 import com.bydmate.app.data.autoservice.AdbRestorePreferencesImpl
 import com.bydmate.app.data.local.database.AppDatabase
+import com.bydmate.app.data.repository.UsageLiveBridge
 import com.bydmate.app.hud.HudAmapClusterLoop
 import com.bydmate.app.hud.HudController
 import com.bydmate.app.service.A11yRecoveryGate
+import com.bydmate.app.service.SessionPersistence
 import com.bydmate.app.split.SplitPreferencesImpl
 import com.bydmate.app.util.AppStrings
 import com.bydmate.app.voice.AudioCapture
@@ -63,14 +73,29 @@ internal class BackupEntries(
  * Inject via Hilt; pure serialization helpers live in the companion object so
  * unit tests can call them without Android.
  */
-class BackupManager(
+class BackupManager internal constructor(
     private val context: Context,
     private val appDatabase: AppDatabase,
     private val strings: AppStrings,
-    private val prefsFileNames: List<String>,
-    /** Per-file keys that stay on this device: never exported, never overwritten by a restore. */
-    private val excludedPrefsKeys: Map<String, Set<String>> = emptyMap(),
+    private val preferences: PreferenceSelection,
+    private val usageLiveBridge: UsageLiveBridge = UsageLiveBridge(),
+    private val diagnosticCapture: DiagnosticLogCapture? = null,
 ) {
+
+    internal data class PreferenceSelection(
+        val files: List<String>,
+        /** Per-file keys that stay on this device. */
+        val excludedKeys: Map<String, Set<String>> = emptyMap(),
+    )
+
+    constructor(
+        context: Context,
+        appDatabase: AppDatabase,
+        strings: AppStrings,
+        prefsFileNames: List<String>,
+        excludedPrefsKeys: Map<String, Set<String>> = emptyMap(),
+        usageLiveBridge: UsageLiveBridge = UsageLiveBridge(),
+    ) : this(context, appDatabase, strings, PreferenceSelection(prefsFileNames, excludedPrefsKeys), usageLiveBridge)
 
     companion object {
 
@@ -387,7 +412,15 @@ class BackupManager(
      * Serialized: a manual export and the auto backup worker may run at once, and two
      * checkpoint/read passes over the same WAL would fight each other.
      */
-    fun export(parts: Set<BackupPart> = BackupPart.ALL): File = synchronized(exportLock) { exportUnlocked(parts) }
+    fun export(parts: Set<BackupPart> = BackupPart.ALL): File =
+        diagnosticCapture?.beginAppAction(AppDiagnosticAction.BACKUP, "configuration").recordOnBackupThread {
+            synchronized(exportLock) { exportUnlocked(parts) }
+        }
+
+    // Export and restore already run on the caller's backup IO thread. Keep the
+    // synchronous API and wait for the app's separate spool writer before returning.
+    private fun <T> AppActionOccurrence?.recordOnBackupThread(block: () -> T): T =
+        if (this == null) block() else runBlocking { record(block = block) }
 
     private val exportLock = Any()
 
@@ -411,8 +444,8 @@ class BackupManager(
         //    restore reads "file absent" as "made before this file joined the whitelist".
         val prefsJson = if (BackupPart.SETTINGS in parts) {
             val prefsData = mutableMapOf<String, Map<String, Any?>>()
-            for (name in prefsFileNames) {
-                val excluded = excludedPrefsKeys[name].orEmpty()
+            for (name in preferences.files) {
+                val excluded = preferences.excludedKeys[name].orEmpty()
                 prefsData[name] = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
                     .filterKeys { !isExcluded(excluded, it) }
             }
@@ -525,6 +558,9 @@ class BackupManager(
         return manifestParts(JSONObject(manifestJson))
     }
 
+    internal fun restore(file: File, parts: Set<BackupPart> = BackupPart.ALL) =
+        restoreAndRestart(file, parts, stopTracking = {}, restart = {})
+
     /**
      * Restore [parts] of the app state from a previously exported backup zip.
      *
@@ -535,79 +571,109 @@ class BackupManager(
      * Order is deliberate: everything is validated BEFORE the destructive replace
      * so a corrupt or incompatible zip never touches the live database.
      *
-     * After this function returns the caller MUST restart the process so that
-     * Room opens the replaced DB file fresh.
+     * Stop tracking immediately before the swap, then restart the process so Room opens
+     * the replaced database and the reset owner reads both anchors from it.
      *
      * Serialized end to end: two restores share the temp files and the swap.
      */
-    fun restore(file: File, parts: Set<BackupPart> = BackupPart.ALL) {
+    internal fun restoreAndRestart(
+        file: File,
+        parts: Set<BackupPart>,
+        stopTracking: () -> Unit,
+        restart: () -> Unit,
+    ) {
+        val session = diagnosticCapture?.currentSession()
+        val occurrence = diagnosticCapture?.beginAppAction(AppDiagnosticAction.RESTORE, "configuration", session)
         synchronized(restoreLock) {
-            // Read straight from the public Download folder via the File API: on some firmwares
-            // (Yuan Plus, DiLink 3.0) the ACTION_OPEN_DOCUMENT handler returns a URI without a
-            // read grant, so the SAF path fails with a SecurityException (#223).
-            val inputStream: InputStream = try {
-                file.inputStream()
-            } catch (e: IOException) {
-                throw IllegalStateException(strings.get(R.string.backup_error_open_failed), e)
-            }
-            // 1-2. Read + validate the zip entries under hard size limits (AC-13).
-            val entries = inputStream.use { readBackupEntries(it, strings) }
-
-            // ---------------------------------------------------------------------
-            // PRE-VALIDATION — everything that can fail MUST be checked here, before
-            // a single destructive operation runs. A backup with a valid manifest but
-            // a corrupt DB or malformed prefs.json must be rejected while the live DB
-            // is still intact, never half-applied.
-            // ---------------------------------------------------------------------
-
-            // 2a. Manifest schema compatibility
-            val manifestObj = JSONObject(entries.manifestJson)
-            val backupSchema = manifestObj.getInt("dbSchemaVersion")
-            check(isRestorable(backupSchema, AppDatabase.SCHEMA_VERSION)) {
-                BackupDatabaseFiles.newerArchiveMessage(backupSchema, strings)
-            }
-
-            // 2b. Parts: a trimmed database must never pass for a full one.
-            val archiveParts = manifestParts(manifestObj)
-            check(entries.partial != (archiveParts == BackupPart.ALL)) {
-                strings.get(R.string.backup_error_parts_mismatch)
-            }
-            val selected = parts intersect archiveParts
-            check(selected.isNotEmpty()) { strings.get(R.string.backup_error_no_selected_parts) }
-
-            // 2c. Deserialize prefs now — malformed JSON throws here, before any destructive step.
-            val prefsMap = deserializePrefs(entries.prefsJson)
-
-            // 2d. Write the DB bytes to a temp file and verify it is a real, intact SQLite
-            //     database. openDatabase rejects a non-SQLite file; quick_check catches
-            //     structural corruption. Bad file -> throw, temp deleted, live DB untouched.
-            val targetDbFile = context.getDatabasePath("bydmate.db")
-            val dbDir = targetDbFile.parentFile
-            dbDir?.mkdirs()
-            val tmpDbFile = File(dbDir, "bydmate.db.restore.tmp")
-            BackupDatabaseFiles.deleteWithSideFiles(tmpDbFile)
-            tmpDbFile.writeBytes(entries.dbBytes)
-            val dbSchema = BackupDatabaseFiles.validate(tmpDbFile, strings)
-            // 2e. The database itself must be of the schema the manifest names: a full archive is
-            //     swapped in as is, and Room would fail on the next start.
-            if (dbSchema != backupSchema) {
-                BackupDatabaseFiles.deleteWithSideFiles(tmpDbFile)
-                error(strings.get(R.string.backup_error_version_mismatch))
-            }
-
-            if (selected == BackupPart.ALL) {
-                // An archive of v3.17.5 or older carries when each rule last fired on the source
-                // device: a later clock there would hold cooldown rules back here.
-                SQLiteDatabase.openDatabase(tmpDbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
-                    .use { it.execSQL("UPDATE automation_rules SET last_triggered_at = NULL") }
-                // Under the export lock: an auto backup running at this moment must not
-                // checkpoint or read the database while it is closed and swapped.
-                synchronized(exportLock) { swapIn(tmpDbFile, prefsMap) }
-            } else {
-                mergeAndSwap(tmpDbFile, selected, prefsMap.takeIf { BackupPart.SETTINGS in selected })
-            }
-            // Caller is responsible for restarting the process after this returns.
+            runCatching { occurrence.recordOnBackupThread { restoreLocked(file, parts, stopTracking) } }
+                .onFailure { error ->
+                    if (error is Exception) {
+                        diagnosticCapture?.submitLifecycle(session, "dependency", DiagnosticOutcome.FAILURE, "backup")
+                    }
+                }.getOrThrow()
+            restart()
         }
+    }
+
+    private fun restoreLocked(file: File, parts: Set<BackupPart>, stopTracking: () -> Unit) {
+        // Read straight from the public Download folder via the File API: on some firmwares
+        // (Yuan Plus, DiLink 3.0) the ACTION_OPEN_DOCUMENT handler returns a URI without a
+        // read grant, so the SAF path fails with a SecurityException (#223).
+        val inputStream: InputStream = try {
+            file.inputStream()
+        } catch (e: IOException) {
+            throw IllegalStateException(strings.get(R.string.backup_error_open_failed), e)
+        }
+        // 1-2. Read + validate the zip entries under hard size limits (AC-13).
+        val entries = inputStream.use { readBackupEntries(it, strings) }
+
+        // ---------------------------------------------------------------------
+        // PRE-VALIDATION — everything that can fail MUST be checked here, before
+        // a single destructive operation runs. A backup with a valid manifest but
+        // a corrupt DB or malformed prefs.json must be rejected while the live DB
+        // is still intact, never half-applied.
+        // ---------------------------------------------------------------------
+
+        // 2a. Manifest schema compatibility
+        val manifestObj = JSONObject(entries.manifestJson)
+        val backupSchema = manifestObj.getInt("dbSchemaVersion")
+        check(isRestorable(backupSchema, AppDatabase.SCHEMA_VERSION)) {
+            BackupDatabaseFiles.newerArchiveMessage(backupSchema, strings)
+        }
+
+        // 2b. Parts: a trimmed database must never pass for a full one.
+        val archiveParts = manifestParts(manifestObj)
+        check(entries.partial != (archiveParts == BackupPart.ALL)) {
+            strings.get(R.string.backup_error_parts_mismatch)
+        }
+        val selected = parts intersect archiveParts
+        check(selected.isNotEmpty()) { strings.get(R.string.backup_error_no_selected_parts) }
+
+        // 2c. Deserialize prefs now — malformed JSON throws here, before any destructive step.
+        val prefsMap = deserializePrefs(entries.prefsJson)
+
+        // 2d. Write the DB bytes to a temp file and verify it is a real, intact SQLite
+        //     database. openDatabase rejects a non-SQLite file; quick_check catches
+        //     structural corruption. Bad file -> throw, temp deleted, live DB untouched.
+        val targetDbFile = context.getDatabasePath("bydmate.db")
+        val dbDir = targetDbFile.parentFile
+        dbDir?.mkdirs()
+        val tmpDbFile = File(dbDir, "bydmate.db.restore.tmp")
+        BackupDatabaseFiles.deleteWithSideFiles(tmpDbFile)
+        tmpDbFile.writeBytes(entries.dbBytes)
+        val dbSchema = BackupDatabaseFiles.validate(tmpDbFile, strings)
+        // 2e. The database itself must be of the schema the manifest names: a full archive is
+        //     swapped in as is, and Room would fail on the next start.
+        if (dbSchema != backupSchema) {
+            BackupDatabaseFiles.deleteWithSideFiles(tmpDbFile)
+            error(strings.get(R.string.backup_error_version_mismatch))
+        }
+
+        if (selected == BackupPart.ALL) {
+            prepareFullRestore(tmpDbFile)
+            // Under the export lock: an auto backup running at this moment must not
+            // checkpoint or read the database while it is closed and swapped.
+            try {
+                synchronized(exportLock) { swapIn(tmpDbFile, prefsMap, stopTracking) }
+            } finally {
+                BackupDatabaseFiles.deleteWithSideFiles(tmpDbFile)
+            }
+        } else {
+            mergeAndSwap(tmpDbFile, selected, prefsMap.takeIf { BackupPart.SETTINGS in selected }, stopTracking)
+        }
+    }
+
+    private fun prepareFullRestore(tmpDbFile: File) {
+        // An archive of v3.17.5 or older carries when each rule last fired on the source
+        // device: a later clock there would hold cooldown rules back here.
+        SQLiteDatabase.openDatabase(tmpDbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
+            .use {
+                it.execSQL("UPDATE automation_rules SET last_triggered_at = NULL")
+                BackupDatabaseFiles.clearUsageCheckpoints(it)
+                if (it.rawQuery("SELECT 1 FROM last_state LIMIT 1", null).use { row -> row.moveToFirst() }) {
+                    it.execSQL("DELETE FROM last_state")
+                }
+            }
     }
 
     private val restoreLock = Any()
@@ -616,7 +682,12 @@ class BackupManager(
      * Replaces [selected] parts of a copy of the live database with the same parts of [archiveFile],
      * then swaps the copy in. Room migrates an older archive first, so both sides share one schema.
      */
-    private fun mergeAndSwap(archiveFile: File, selected: Set<BackupPart>, prefsMap: Map<String, Map<String, Any?>>?) {
+    private fun mergeAndSwap(
+        archiveFile: File,
+        selected: Set<BackupPart>,
+        prefsMap: Map<String, Map<String, Any?>>?,
+        stopTracking: () -> Unit,
+    ) {
         val mergedFile = File(archiveFile.parentFile, "bydmate.db.merge.tmp")
         try {
             BackupDatabaseFiles.migrate(context, archiveFile, strings)
@@ -628,10 +699,9 @@ class BackupManager(
                     mergedFile.writeBytes(bytes)
                     BackupDatabaseFiles.merge(mergedFile, archiveFile, selected, strings)
                 }
-                // Residual window: a writer that starts between the end of that transaction and
-                // the close in swapIn commits to the old file and is lost. The process restarts
-                // right after the restore.
-                swapIn(mergedFile, prefsMap)
+                // Validate the entire merge before stopping tracking. Any writes made after the
+                // snapshot land in the old database; the tracking jobs finish before the swap.
+                swapIn(mergedFile, prefsMap, stopTracking)
             }
         } finally {
             BackupDatabaseFiles.deleteWithSideFiles(archiveFile)
@@ -643,16 +713,20 @@ class BackupManager(
      * DESTRUCTIVE PART — only reached once the backup is fully validated. Caller holds [exportLock].
      * [prefsMap] null = SharedPreferences stay as they are.
      */
-    private fun swapIn(dbFile: File, prefsMap: Map<String, Map<String, Any?>>?) {
+    private fun swapIn(dbFile: File, prefsMap: Map<String, Map<String, Any?>>?, stopTracking: () -> Unit) {
         val targetDbFile = context.getDatabasePath("bydmate.db")
         val dbDir = targetDbFile.parentFile
+
+        stopTracking()
+        usageLiveBridge.invalidate()
+        SessionPersistence.invalidateForRestore(context)
 
         // Mark the next start as the first one after a restore BEFORE anything is replaced,
         // so a process death mid-restore still runs PostRestoreCheck (overlay, models).
         PostRestoreCheck.markPending(context)
 
         // 3. Close the database so we can safely replace the file.
-        appDatabase.close()
+        appDatabase.closeForRestore()
 
         // 4. Swap the validated temp file in via an atomic rename. The live bydmate.db
         //    is never absent: it is replaced atomically. If rename fails the original is
@@ -665,6 +739,7 @@ class BackupManager(
         //    already changed, so no later step may throw past the caller's restart. File
         //    deletes below do not throw, and the prefs loop is best-effort (see below).
         if (!dbFile.renameTo(targetDbFile)) {
+            appDatabase.reopenAfterFailedRestore()
             dbFile.delete()
             throw IllegalStateException(strings.get(R.string.backup_error_swap_failed))
         }
@@ -675,14 +750,14 @@ class BackupManager(
 
         // 5. Restore SharedPreferences.
         // FULL REPLACE of every whitelisted file, except the per-device keys in
-        // excludedPrefsKeys, which keep this device's values. A file absent from the backup
+        // preferences.excludedKeys, which keep this device's values. A file absent from the backup
         // is cleared too (older exports skipped empty files), unless it is in
         // PREFS_FILES_ADDED_LATER: then the backup predates that file joining the whitelist,
         // and clearing it would wipe a live setting (adb_restore).
         if (prefsMap == null) return
-        for (fileName in prefsFileNames) {
+        for (fileName in preferences.files) {
             val entries = prefsMap[fileName] ?: if (fileName in PREFS_FILES_ADDED_LATER) continue else emptyMap()
-            val excluded = excludedPrefsKeys[fileName].orEmpty()
+            val excluded = preferences.excludedKeys[fileName].orEmpty()
             val prefs = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
             val editor = prefs.edit()
             prefs.all.keys.filterNot { isExcluded(excluded, it) }.forEach { editor.remove(it) }

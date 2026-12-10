@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">BYDMate</string>
     <string name="cluster_a11y_description">Przechwytywanie przycisków kierownicy do projekcji nawigacji na zestaw wskaźników. Włączane ręcznie, działa tylko przy włączonej funkcji.</string>
     <string name="settings_language_title">Język</string>
@@ -340,6 +340,25 @@
     <string name="settings_update_error">Błąd: %1$s</string>
     <string name="settings_update_retry_button">Spróbuj ponownie</string>
     <string name="settings_update_close_button">Zamknij</string>
+    <string name="private_update_disabled" tools:ignore="MissingTranslation">Private updates are disabled in this build.</string>
+    <string name="private_update_auto_title" tools:ignore="MissingTranslation">Check for updates automatically</string>
+    <string name="private_update_auto_description" tools:ignore="MissingTranslation">Check the private update channel when you open BYDMate.</string>
+    <string name="private_update_manual_title" tools:ignore="MissingTranslation">BYDMate updates</string>
+    <string name="private_update_download" tools:ignore="MissingTranslation">Download</string>
+    <string name="private_update_install" tools:ignore="MissingTranslation">Install</string>
+    <string name="private_update_open_settings" tools:ignore="MissingTranslation">Open settings</string>
+    <string name="private_update_cancel" tools:ignore="MissingTranslation">Cancel download</string>
+    <string name="private_update_size" tools:ignore="MissingTranslation">Download size: %1$,d bytes</string>
+    <string name="private_update_ready" tools:ignore="MissingTranslation">Version %1$s is ready to install.</string>
+    <string name="private_update_installed" tools:ignore="MissingTranslation">Version %1$s was installed.</string>
+    <string name="private_update_unreachable" tools:ignore="MissingTranslation">Can’t reach the update server. Check your connection and try again.</string>
+    <string name="private_update_transfer_failed" tools:ignore="MissingTranslation">The download stopped. Try again when you have a stable connection.</string>
+    <string name="private_update_verify_failed" tools:ignore="MissingTranslation">BYDMate couldn’t verify the update. Check again for a new copy.</string>
+    <string name="private_update_permission" tools:ignore="MissingTranslation">Allow BYDMate to install apps in Android settings. Then return here and select Install.</string>
+    <string name="private_update_preparing" tools:ignore="MissingTranslation">Verifying the downloaded update…</string>
+    <string name="private_update_waiting" tools:ignore="MissingTranslation">Finish the update in Android’s installer.</string>
+    <string name="private_update_installer_unavailable" tools:ignore="MissingTranslation">Android couldn’t open the installer. You can try again.</string>
+    <string name="private_update_install_incomplete" tools:ignore="MissingTranslation">The install didn’t finish. You can try again.</string>
 
     <!-- Trips screen -->
     <string name="trips_filter_all">Wszystkie</string>
@@ -800,8 +819,7 @@
     <string name="nav_tab_settings">Ustawienia</string>
 
     <!-- Post-install autostart hint dialog -->
-    <string name="nav_autostart_dialog_title">BYDMate zaktualizowany do v%1$s</string>
-    <string name="nav_autostart_dialog_body">Sprawdź, czy praca w tle nie jest zablokowana:\n\nUstawienia DiLink - General - Disable background Apps - BYDMate - OFF\n\nJeśli przełącznik jest włączony (ON), DiLink może ubić usługę BYDMate - wtedy przejazdy i GPS nie będą zapisywane.</string>
+    <string name="nav_autostart_after_update_toast">Ustaw BYDMate i Tailscale na OFF, aby mogły działać w tle.</string>
     <string name="nav_autostart_dialog_button">Rozumiem</string>
     <string name="nav_autostart_open_settings_error">Nie udało się otworzyć ustawień autostartu DiLink. Otwarto ustawienia aplikacji.</string>
 
@@ -2173,6 +2191,21 @@
     <string name="auto_ui_confirm_countdown">Anulowanie za %1$d s</string>
     <!-- DM-i hybrid (#184) -->
     <string name="dashboard_range_label_battery">na baterii</string>
+    <string name="dashboard_petrol_title" tools:ignore="MissingTranslation">Petrol use</string>
+    <string name="dashboard_petrol_open_detail" tools:ignore="MissingTranslation">Open petrol details</string>
+    <string name="dashboard_petrol_this_drive" tools:ignore="MissingTranslation">This drive</string>
+    <string name="dashboard_petrol_recorded_history" tools:ignore="MissingTranslation">Recorded history</string>
+    <string name="dashboard_petrol_period" tools:ignore="MissingTranslation">Petrol in this period</string>
+    <string name="dashboard_petrol_measured" tools:ignore="MissingTranslation">Measured petrol</string>
+    <string name="dashboard_petrol_rate" tools:ignore="MissingTranslation">Petrol consumption</string>
+    <string name="dashboard_petrol_litres_value" tools:ignore="MissingTranslation">%1$.1f L</string>
+    <string name="dashboard_petrol_rate_value" tools:ignore="MissingTranslation">%1$.1f L/100 km</string>
+    <string name="dashboard_petrol_unavailable" tools:ignore="MissingTranslation">Unavailable</string>
+    <string name="dashboard_petrol_partial_value" tools:ignore="MissingTranslation">%1$s (partial)</string>
+    <string name="dashboard_petrol_car_range" tools:ignore="MissingTranslation">Petrol range (car estimate)</string>
+    <string name="dashboard_petrol_cost" tools:ignore="MissingTranslation">Petrol cost</string>
+    <string name="dashboard_petrol_electricity_cost" tools:ignore="MissingTranslation">Electricity cost</string>
+    <string name="widget_petrol_this_drive_value" tools:ignore="MissingTranslation">This drive · %1$s</string>
     <string name="dashboard_fuel_tank">zbiornik</string>
     <string name="dashboard_fuel_range">na paliwie</string>
     <string name="dashboard_fuel_popup_tank">Zbiornik</string>
@@ -2204,7 +2237,12 @@
     <string name="settings_fuel_price_label">Cena litra</string>
     <string name="settings_fuel_price_hint">za litr, dla podróży od tej daty</string>
     <string name="settings_remote_diagnostics_title">Zdalna diagnostyka na Mac mini</string>
-    <string name="settings_remote_diagnostics_disclosure">Wysyłane są tylko zatwierdzone, typowane stany głosu i połączeń, czas wykonania, przyczyna, status HTTP i klasa wyjątku oraz stałe informacje o urządzeniu i kompilacji. Nie są wysyłane nagrania audio, transkrypcje, dowolne logi, zapisane pliki logów, komunikaty wyjątków, treści odpowiedzi dostawców, tokeny ani lokalizacja.</string>
+    <string name="settings_remote_diagnostics_disclosure">Automatyczna diagnostyka wysyła zdarzenia głosu i połączeń z czasem, kodem przyczyny, statusem HTTP, klasą wyjątku, skrótem instalacji i stałymi danymi urządzenia i kompilacji. Rozszerzenie dodaje wyniki poleceń głosowych, działania i cykl życia aplikacji oraz podsumowania napędu hybrydowego. Pakiety nie zawierają dźwięku, transkrypcji, instrukcji dla modelu, dowolnych ani zapisanych logów, komunikatów wyjątków, treści odpowiedzi dostawców, tokenów ani lokalizacji.</string>
+    <string name="settings_remote_diagnostics_allow_expanded">Zezwól na rozszerzoną diagnostykę</string>
+    <string name="settings_remote_diagnostics_confirm_title">Zezwolić na rozszerzoną diagnostykę?</string>
+    <string name="settings_remote_diagnostics_confirm_body">Zezwól na opisane dodatkowe zdarzenia, gdy automatyczna diagnostyka jest włączona. Przełącznik automatycznej diagnostyki uruchamia i zatrzymuje automatyczne zbieranie.</string>
+    <string name="settings_remote_diagnostics_scope_legacy">Podstawowy zakres: tylko zdarzenia głosowe i zdarzenia połączeń</string>
+    <string name="settings_remote_diagnostics_scope_expanded">Zezwolono na rozszerzoną diagnostykę</string>
     <string name="settings_remote_diagnostics_auto">Wysyłaj diagnostykę automatycznie</string>
     <string name="settings_remote_diagnostics_import">Importuj konfigurację</string>
     <string name="settings_remote_diagnostics_send">Wyślij diagnostykę teraz</string>
@@ -2225,7 +2263,7 @@
     <string name="settings_remote_diagnostics_logs_show">Pokaż zapisane logi</string>
     <string name="settings_remote_diagnostics_logs_title">Zapisane logi diagnostyczne</string>
     <string name="settings_remote_diagnostics_logs_close">Zamknij</string>
-    <string name="settings_remote_diagnostics_logs_empty">Brak zapisanych pakietów. Włącz automatyczną diagnostykę; nowe pakiety pojawią się tutaj po błędzie głosu lub połączenia.</string>
+    <string name="settings_remote_diagnostics_logs_empty">Brak zapisanych pakietów. Włącz automatyczną diagnostykę, aby zbierać nowe zdarzenia.</string>
     <string name="settings_remote_diagnostics_logs_removed">Ten pakiet nie jest już zapisany. Został wysłany, wygasł lub usunął go limit kolejki.</string>
     <string name="settings_remote_diagnostics_logs_help">Pakiety zostają na tym urządzeniu, dopóki Mac mini ich nie potwierdzi. Gdy jest niedostępny, pakiety czekają w kolejce, a wysyłka jest ponawiana później. Wysyłka wymaga zaimportowanego dostępu. Zbieranie wymaga włączonej automatycznej diagnostyki. Potwierdzone pakiety znikają. Limity: 7 dni, 96 pakietów, 6 MiB.</string>
     <string name="settings_remote_diagnostics_logs_batch">Wszystkie pakiety</string>

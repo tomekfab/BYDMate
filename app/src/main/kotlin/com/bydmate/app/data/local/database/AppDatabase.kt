@@ -2,6 +2,8 @@ package com.bydmate.app.data.local.database
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import kotlinx.coroutines.CancellationException
 import com.bydmate.app.data.local.dao.BatterySnapshotDao
 import com.bydmate.app.data.local.dao.ChargeDao
 import com.bydmate.app.data.local.dao.ChargePointDao
@@ -35,6 +37,9 @@ import com.bydmate.app.data.local.entity.TripPointEntity
 import com.bydmate.app.data.local.entity.TripTombstoneEntity
 import com.bydmate.app.data.local.entity.VehicleWriteLogEntity
 
+import com.bydmate.app.data.local.entity.*
+import com.bydmate.app.data.local.dao.*
+
 @Database(
     entities = [
         TripEntity::class,
@@ -52,18 +57,65 @@ import com.bydmate.app.data.local.entity.VehicleWriteLogEntity
         VehicleWriteLogEntity::class,
         TripTombstoneEntity::class,
         TariffPeriodEntity::class,
-        CounterSnapshotEntity::class
+        CounterSnapshotEntity::class,
+        DrivingUsageWindowEntity::class, UsageCheckpointEntity::class, UsageCoverageGapEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
     companion object {
-        /** Current Room schema version. Must match the @Database(version = ...) annotation above. */
-        const val SCHEMA_VERSION = 23
+        /** Current Room schema version. Must match the import com.bydmate.app.data.local.entity.*
+import com.bydmate.app.data.local.dao.*
+
+@Database(version = ...) annotation above. */
+        const val SCHEMA_VERSION = 24
     }
 
+    private val openLock = Any()
+    private var retiredForRestore = false
+    private val guardedOpenHelper: SupportSQLiteOpenHelper by lazy {
+        val delegate = super.openHelper
+        object : SupportSQLiteOpenHelper by delegate {
+            override val writableDatabase
+                get() = synchronized(openLock) {
+                    checkRestoreState()
+                    delegate.writableDatabase
+                }
+
+            override val readableDatabase
+                get() = synchronized(openLock) {
+                    checkRestoreState()
+                    delegate.readableDatabase
+                }
+        }
+    }
+
+    override val openHelper: SupportSQLiteOpenHelper get() = guardedOpenHelper
+
+    // Closing the framework helper alone permits old references to reopen the new file.
+    internal fun closeForRestore() {
+        synchronized(openLock) { retiredForRestore = true }
+        try {
+            close()
+        } catch (failure: Exception) {
+            reopenAfterFailedRestore()
+            throw failure
+        }
+    }
+
+    internal fun reopenAfterFailedRestore() {
+        synchronized(openLock) { retiredForRestore = false }
+    }
+
+    private fun checkRestoreState() {
+        if (retiredForRestore) throw CancellationException("Database closed for configuration restore")
+    }
+
+    abstract fun drivingUsageWindowDao(): DrivingUsageWindowDao
+    abstract fun usageCheckpointDao(): UsageCheckpointDao
+    abstract fun usageCoverageGapDao(): UsageCoverageGapDao
     abstract fun tripDao(): TripDao
     abstract fun tripPointDao(): TripPointDao
     abstract fun chargeDao(): ChargeDao

@@ -9,6 +9,8 @@ import com.bydmate.app.data.local.entity.TripEntity
 import com.bydmate.app.data.nativestack.VehicleKind
 import com.bydmate.app.data.remote.DiParsData
 import android.util.Log
+import com.bydmate.app.data.usage.UsageLegIdentity
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -24,7 +26,36 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
     private val now: () -> Long = { System.currentTimeMillis() },
     /** Car type; every DM-i branch below is behind HYBRID, EV and UNKNOWN take the old path. */
     private val kind: () -> VehicleKind = { VehicleKind.UNKNOWN },
+    private val writeHybridTrip: suspend (TripEntity) -> Long = { tripDao.insert(it) },
 ) {
+    interface UsageHooks {
+        suspend fun open(startMs: Long, resumed: Boolean): UsageLegIdentity?
+        suspend fun close(startMs: Long, endMs: Long)
+        suspend fun sourceChanged(startMs: Long, endMs: Long) = close(startMs, endMs)
+        suspend fun abandon(startMs: Long) = Unit
+        suspend fun prior(startMs: Long): UsageLegIdentity? = null
+    }
+
+    enum class Source { NATIVE, PASSIVE }
+
+    /** Result of the most recent hybrid ignition observation, including passive source ticks. */
+    val hybridFreshOnEvidence: Boolean get() = hybridEdge.freshOnEvidence
+    var hybridIgnitionOn: Boolean = false
+        private set
+    var hybridLastOnMs: Long? = null
+        private set
+    var hybridLastNativeEndMs: Long? = null
+        private set
+
+    private suspend fun <T> usage(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "usage callback failed", e)
+        null
+    }
+
     // In-memory mirror of last_state.open_trip_*; rebuilt at cold-start from DAO.
     internal data class Open(
         val startTs: Long,
@@ -37,9 +68,15 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
         val startFuelTotal: Double? = null,
         /** DM-i only: engine odometer at open, km. */
         val startMileageHev: Double? = null,
+        var usageIdentity: UsageLegIdentity? = null,
+        var resumed: Boolean = false,
     )
     internal var open: Open? = null
 
+    private var lastNativeData: DiParsData? = null
+    private var resumedState: LastStateEntity? = null
+    private data class NativeEdge(val time: Long?, val fuel: Double?, val hev: Double?, val totalElec: Double?, val soc: Int?)
+    private var lastNativeEdge: NativeEdge? = null
     private val hybridEdge = HybridIgnitionEdge()
     /** DM-i: the trip's end edge, one ON tick with its time, counters and odometer. */
     private val endEdge = ReadableOnTick()
@@ -49,9 +86,9 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
         if (kind() == VehicleKind.HYBRID) {
             val nowMs = now()
             val on = hybridEdge.update(data, nowMs)
-            if (endEdge.update(data, nowMs, isOnTick = on && hybridEdge.lastOnMs == nowMs)) {
+            if (endEdge.update(data, nowMs, isOnTick = hybridEdge.freshOnEvidence)) {
                 // Kept in last_state too, where the next cold start finds the trip's end edge.
-                lastStateDao.setLastOn(nowMs, endEdge.fuelTotalL, endEdge.mileageHevKm, endEdge.odometerKm)
+                lastStateDao.setLastOn(nowMs, endEdge.fuelTotalL, endEdge.mileageHevKm, endEdge.odometerKm, endEdge.totalElec, endEdge.soc)
             }
             return on
         }
@@ -61,27 +98,63 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
         return fallback && (data.gear == 4 || ((data.speed ?: 0) > 0))
     }
 
-    suspend fun consume(data: DiParsData) {
+    suspend fun consume(data: DiParsData, hooks: UsageHooks? = null): Source {
+        val previousNativeEdge = lastNativeEdge
+        hybridLastNativeEndMs = null
         val ignitionOn = ignitionOn(data)
+        if (kind() == VehicleKind.HYBRID) {
+            hybridIgnitionOn = ignitionOn
+            hybridLastOnMs = hybridEdge.lastOnMs.takeIf { it > 0 }
+        }
         // Issue #63: feed the dead-leftover detector on every tick, even while passive —
         // it is the only component that can flip this device to native recording.
         deadDetector.onTick(ignitionOn, data.mileage)
         val active = !energyDataReader.isAvailable() || deadDetector.isDead()
-        if (!active) return  // passive on live energydata — never write trips or open-trip state
-
-        val cur = open
-        when {
-            cur == null && ignitionOn -> openTrip(data)
-            cur != null && !ignitionOn -> close(cur, data)
+        if (!active) {
+            // A native row cannot own observations from a later passive source.
+            val cur = open
+            val saved = resumedState
+            val previous = lastNativeData ?: saved?.let {
+                data.copy(soc = it.soc, mileage = it.mileage, totalElecConsumption = it.totalElec, exteriorTemp = null)
+            }
+            if (hooks != null && kind() == VehicleKind.HYBRID && cur != null && previous != null) {
+                if (cur.usageIdentity == null) cur.usageIdentity = usage { hooks.open(cur.startTs, cur.resumed) }
+                val edgeTime = previousNativeEdge?.time
+                if (edgeTime != null && edgeTime >= cur.startTs) {
+                    close(cur, previous, hooks, previousNativeEdge)
+                } else {
+                    usage { hooks.abandon(cur.startTs) }
+                    open = null
+                    endEdge.clear()
+                    lastStateDao.clearOpenTrip()
+                }
+                resumedState = null
+            }
+            lastNativeData = null
+            lastNativeEdge = null
+            return Source.PASSIVE
         }
+
+        lastNativeData = data
+        resumedState = null
+        lastNativeEdge = NativeEdge(endEdge.tickMs, endEdge.fuelTotalL, endEdge.mileageHevKm, endEdge.totalElec, endEdge.soc)
+        val cur = open
+        if (cur != null && cur.usageIdentity == null && hooks != null) {
+            cur.usageIdentity = usage { hooks.open(cur.startTs, cur.resumed) }
+        }
+        when {
+            cur == null && ignitionOn -> openTrip(data, hooks)
+            cur != null && !ignitionOn -> close(cur, data, hooks)
+        }
+        return Source.NATIVE
     }
 
-    private suspend fun openTrip(data: DiParsData) {
+    private suspend fun openTrip(data: DiParsData, hooks: UsageHooks?) {
         val startTs = now()
         val hybrid = kind() == VehicleKind.HYBRID
         val startFuel = if (hybrid) data.fuelTotalL else null
         val startHev = if (hybrid) data.mileageHevKm?.toDouble() else null
-        open = Open(startTs, data.soc, data.mileage, data.totalElecConsumption, data.exteriorTemp, startFuel, startHev)
+        open = Open(startTs, data.soc, data.mileage, data.totalElecConsumption, data.exteriorTemp, startFuel, startHev, resumed = hybrid && hooks == null)
         Log.i(TAG, "trip open: ts=$startTs soc=${data.soc} ext_temp=${data.exteriorTemp}")
         // Spec §96-100: persist open trip to last_state so cold-start can resume.
         val updated = lastStateDao.openTrip(
@@ -101,6 +174,9 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
                 ts = startTs, soc = null, mileage = null, totalElec = null,
                 ignition = null, energydataAvailable = 0,
             )
+            if (hybrid && endEdge.tickMs == startTs) {
+                lastStateDao.setLastOn(startTs, endEdge.fuelTotalL, endEdge.mileageHevKm, endEdge.odometerKm, endEdge.totalElec, endEdge.soc)
+            }
             lastStateDao.openTrip(
                 startTs = startTs,
                 startSoc = data.soc,
@@ -111,6 +187,7 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
             )
         }
         if (hybrid) lastStateDao.setOpenTripCounters(startFuel, startHev)
+        if (hooks != null) open?.let { it.usageIdentity = usage { hooks.open(startTs, false) } }
     }
 
     /**
@@ -183,38 +260,51 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
         )
     }
 
-    private suspend fun close(open: Open, end: DiParsData) {
+    private suspend fun close(open: Open, end: DiParsData, hooks: UsageHooks?, sourceSwitchEdge: NativeEdge? = null) {
         val cap = batteryCapacityKwh()
-        val kwh = computeKwh(open.startTotalElec, end.totalElecConsumption, open.startSoc, end.soc, cap)
+        val hybrid = kind() == VehicleKind.HYBRID
+        val validEdge = (sourceSwitchEdge?.time ?: endEdge.tickMs)?.let { it >= open.startTs } == true
+        val endElec = if (hybrid) { if (validEdge) (sourceSwitchEdge?.totalElec ?: if (sourceSwitchEdge == null) endEdge.totalElec else null) else null } else end.totalElecConsumption
+        val endSoc = if (hybrid) { if (validEdge) (sourceSwitchEdge?.soc ?: if (sourceSwitchEdge == null) endEdge.soc else null) else null } else end.soc
+        val kwh = computeKwh(open.startTotalElec, endElec, open.startSoc, endSoc, cap)
         val distance = plausibleDistance(open.startMileage, end.mileage)
         val per100 = if (kwh != null && distance != null && distance > 0) kwh / distance * 100.0 else null
         val (odoStart, odoEnd) = odometerPair(open.startMileage, end.mileage)
         // The end edge is one ON tick, whose time is also the trip's endTs: the confirming tick
         // comes OFF_AFTER_MS later, with the car off and its counters no longer the trip's.
-        val edgeMs = endEdge.tickMs?.takeIf { it >= open.startTs }
+        val edgeMs = (sourceSwitchEdge?.time ?: endEdge.tickMs)?.takeIf { it >= open.startTs }
         val fuel = fuelColumns(
-            open.startFuelTotal, edgeMs?.let { endEdge.fuelTotalL },
-            open.startMileageHev, edgeMs?.let { endEdge.mileageHevKm }, distance,
+            open.startFuelTotal, edgeMs?.let { if (sourceSwitchEdge != null) sourceSwitchEdge.fuel else endEdge.fuelTotalL },
+            open.startMileageHev, edgeMs?.let { if (sourceSwitchEdge != null) sourceSwitchEdge.hev else endEdge.mileageHevKm }, distance,
         )
-        tripDao.insert(
+        val endTs = if (kind() == VehicleKind.HYBRID) {
+            edgeMs ?: hybridEdge.lastOnMs.takeIf { it >= open.startTs } ?: now()
+        } else now()
+        if (kind() == VehicleKind.HYBRID) {
+            hybridLastNativeEndMs = edgeMs ?: hybridEdge.lastOnMs.takeIf { it >= open.startTs }
+        }
+        if (hooks != null) usage {
+            if (sourceSwitchEdge != null) hooks.sourceChanged(open.startTs, endTs) else hooks.close(open.startTs, endTs)
+        }
+        insertFinalized(
             TripEntity(
                 startTs = open.startTs,
                 // The hybrid edge drops OFF_AFTER_MS after the car stopped; the trip ends at the
                 // last tick the car was on, not at the moment the silence was confirmed.
-                endTs = if (kind() == VehicleKind.HYBRID) {
-                    edgeMs ?: hybridEdge.lastOnMs.takeIf { it >= open.startTs } ?: now()  // resumed, no live tick
-                } else {
-                    now()
-                },
+                endTs = endTs,
+                usageDriveId = open.usageIdentity?.driveId,
+                usageLegId = open.usageIdentity?.legId,
                 distanceKm = distance,
                 kwhConsumed = kwh,
                 kwhPer100km = per100,
                 socStart = open.startSoc,
-                socEnd = end.soc,
+                socEnd = endSoc,
                 exteriorTemp = open.startExteriorTemp,
                 exteriorTempEnd = end.exteriorTemp,
                 odometerStartKm = odoStart,
                 odometerEndKm = odoEnd,
+                odometerStartProvenance = if (!hybrid) null else if (odoStart != null) "observed" else "missing",
+                odometerEndProvenance = if (!hybrid) null else if (odoEnd == null) "missing" else if (sourceSwitchEdge == null && edgeMs != null && end.mileage == endEdge.odometerKm) "observed" else null,
                 source = TripSource.NATIVE_POLLING,
                 fuelLiters = fuel.fuelLiters,
                 hevKm = fuel.hevKm,
@@ -235,8 +325,11 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
         lastStateDao.clearOpenTrip()
     }
 
+    private suspend fun insertFinalized(trip: TripEntity): Long =
+        if (kind() == VehicleKind.HYBRID) writeHybridTrip(trip) else tripDao.insert(trip)
+
     /** Call once before subscribing to the loop. */
-    suspend fun reconcileColdStart() {
+    suspend fun reconcileColdStart(hooks: UsageHooks? = null) {
         val state = lastStateDao.getCurrent() ?: return
         if (state.openTripId == null || state.tripStartTs == null) return
         val gap = now() - state.ts
@@ -248,37 +341,50 @@ class TripRecorder @Inject @Suppress("LongParameterList") constructor( // inject
                     state.tripStartTs, state.tripStartSoc, state.tripStartMileage,
                     state.tripStartTotalElec, state.tripStartExteriorTemp,
                     state.tripStartFuelTotal, state.tripStartMileageHev,
+                    resumed = true,
                 )
                 // The new edge starts off with an empty odometer window; without the seed the
                 // first silent tick would close the trip that was running a moment ago.
-                if (kind() == VehicleKind.HYBRID) resumeHybrid(hybridEdge, endEdge, state, now())
+                if (kind() == VehicleKind.HYBRID) {
+                    resumeHybrid(hybridEdge, endEdge, state, now())
+                    resumedState = state
+                    lastNativeEdge = NativeEdge(endEdge.tickMs, endEdge.fuelTotalL, endEdge.mileageHevKm, endEdge.totalElec, endEdge.soc)
+                }
                 Log.i(TAG, "trip resume (cold start): ts=${state.tripStartTs} ext_temp=${state.tripStartExteriorTemp}")
             }
             return
         }
         if (active) {
-            val kwh = computeKwh(state.tripStartTotalElec, state.totalElec, state.tripStartSoc, state.soc, batteryCapacityKwh())
+            val lastOn = lastOnOfOpenTrip(state, kind() == VehicleKind.HYBRID)
+            val coherentLatest = lastOn != null && state.ts == lastOn.onTs
+            val endElec = if (kind() == VehicleKind.HYBRID) lastOn?.onTotalElec ?: state.totalElec.takeIf { coherentLatest } else state.totalElec
+            val endSoc = if (kind() == VehicleKind.HYBRID) lastOn?.onSoc ?: state.soc.takeIf { coherentLatest } else state.soc
+            val kwh = computeKwh(state.tripStartTotalElec, endElec, state.tripStartSoc, endSoc, batteryCapacityKwh())
             val distance = plausibleDistance(state.tripStartMileage, state.mileage)
             val per100 = if (kwh != null && distance != null && distance > 0) kwh / distance * 100.0 else null
             val (odoStart, odoEnd) = odometerPair(state.tripStartMileage, state.mileage)
             // DM-i: the end edge is the last ON tick TripRecorder kept in last_state. One older than
             // the trip's start belongs to another trip: no end edge then, so no litres, never a guess.
-            val lastOn = lastOnOfOpenTrip(state, kind() == VehicleKind.HYBRID)
             val fuel = fuelColumns(
                 state.tripStartFuelTotal, lastOn?.onFuelTotal, state.tripStartMileageHev, lastOn?.onMileageHev, distance,
             )
-            tripDao.insert(
+            val prior = hooks?.let { usage { it.prior(state.tripStartTs) } }
+            insertFinalized(
                 TripEntity(
                     startTs = state.tripStartTs,
+                    usageDriveId = prior?.driveId,
+                    usageLegId = prior?.legId,
                     endTs = lastOn?.onTs ?: state.ts,
                     distanceKm = distance,
                     kwhConsumed = kwh,
                     kwhPer100km = per100,
                     socStart = state.tripStartSoc,
-                    socEnd = state.soc,
+                    socEnd = endSoc,
                     exteriorTemp = state.tripStartExteriorTemp,
                     odometerStartKm = odoStart,
                     odometerEndKm = odoEnd,
+                    odometerStartProvenance = if (kind() != VehicleKind.HYBRID) null else if (odoStart != null) "observed" else "missing",
+                    odometerEndProvenance = if (kind() != VehicleKind.HYBRID) null else if (odoEnd == null) "missing" else if (coherentLatest) "observed" else null,
                     source = TripSource.NATIVE_POLLING,
                     fuelLiters = fuel.fuelLiters,
                     hevKm = fuel.hevKm,
@@ -325,5 +431,5 @@ private fun resumeHybrid(edge: HybridIgnitionEdge, endEdge: ReadableOnTick, stat
     edge.seedOn(nowMs)
     val saved = lastOnOfOpenTrip(state, hybrid = true) ?: return
     val onTs = saved.onTs ?: return
-    endEdge.seed(onTs, saved.onFuelTotal, saved.onMileageHev, saved.onMileage)
+    endEdge.seed(onTs, saved.onFuelTotal, saved.onMileageHev, saved.onMileage, saved.onTotalElec ?: saved.totalElec.takeIf { saved.ts == onTs }, saved.onSoc ?: saved.soc.takeIf { saved.ts == onTs })
 }

@@ -796,8 +796,7 @@
     <string name="nav_tab_settings">Налады</string>
 
     <!-- Post-install autostart hint dialog -->
-    <string name="nav_autostart_dialog_title">BYDMate абноўлены да v%1$s</string>
-    <string name="nav_autostart_dialog_body">Праверце, што фонавая праца не заблакаваная:\n\nНалады DiLink - General - Disable background Apps - BYDMate - OFF\n\nКалі пераключальнік уключаны (ON), DiLink можа забіць сэрвіс BYDMate - тады паездкі і GPS не будуць запісвацца.</string>
+    <string name="nav_autostart_after_update_toast">Усталюйце BYDMate і Tailscale ў OFF, каб яны маглі працаваць у фоне.</string>
     <string name="nav_autostart_dialog_button">Зразумела</string>
     <string name="nav_autostart_open_settings_error">Не ўдалося адкрыць налады аўтазапуску DiLink. Адкрыты налады праграмы.</string>
 
@@ -2200,7 +2199,12 @@
     <string name="settings_fuel_price_label">Цана літра</string>
     <string name="settings_fuel_price_hint">за літр, на паездкі з гэтай даты</string>
     <string name="settings_remote_diagnostics_title">Аддаленая дыягностыка на Mac mini</string>
-    <string name="settings_remote_diagnostics_disclosure">Перадаюцца толькі дазволеныя тыпізаваныя станы голасу і злучэнняў, час выканання, прычына, статус HTTP і клас выключэння, а таксама фіксаваныя звесткі пра прыладу і зборку. Не перадаюцца аўдыя, расшыфроўкі маўлення, адвольныя журналы, захаваныя файлы журналаў, паведамленні выключэнняў, целы адказаў пастаўшчыкоў, токены або месцазнаходжанне.</string>
+    <string name="settings_remote_diagnostics_disclosure">Аўтаматычная дыягностыка адпраўляе падзеі голасу і злучэнняў з часам, кодам прычыны, статусам HTTP, класам выключэння, хэшам усталявання і сталымі звесткамі пра прыладу і зборку. Пашырэнне дадае вынікі галасавых каманд, дзеянні і жыццёвы цыкл праграмы ды зводкі гібрыднага прывада. Пакеты не змяшчаюць аўдыя, расшыфровак, запытаў да мадэлі, адвольных ці захаваных журналаў, паведамленняў выключэнняў, цел адказаў пастаўшчыкоў, токенаў ці месцазнаходжання.</string>
+    <string name="settings_remote_diagnostics_allow_expanded">Дазволіць пашыраную дыягностыку</string>
+    <string name="settings_remote_diagnostics_confirm_title">Дазволіць пашыраную дыягностыку?</string>
+    <string name="settings_remote_diagnostics_confirm_body">Дазвольце апісаныя дадатковыя падзеі пры ўключанай аўтаматычнай дыягностыцы. Пераключальнік аўтаматычнай дыягностыкі запускае і спыняе аўтаматычны збор.</string>
+    <string name="settings_remote_diagnostics_scope_legacy">Асноўны абсяг: толькі голас і злучэнні</string>
+    <string name="settings_remote_diagnostics_scope_expanded">Пашыраная дыягностыка дазволена</string>
     <string name="settings_remote_diagnostics_auto">Адпраўляць дыягностыку аўтаматычна</string>
     <string name="settings_remote_diagnostics_import">Імпартаваць канфігурацыю</string>
     <string name="settings_remote_diagnostics_send">Адправіць дыягностыку зараз</string>
@@ -2221,7 +2225,7 @@
     <string name="settings_remote_diagnostics_logs_show">Паказаць захаваныя журналы</string>
     <string name="settings_remote_diagnostics_logs_title">Захаваныя дыягнастычныя журналы</string>
     <string name="settings_remote_diagnostics_logs_close">Закрыць</string>
-    <string name="settings_remote_diagnostics_logs_empty">Захаваных пакетаў няма. Уключыце аўтаматычную дыягностыку; новыя пакеты з\'явяцца тут пасля збою голасу або злучэння.</string>
+    <string name="settings_remote_diagnostics_logs_empty">Захаваных пакетаў няма. Уключыце аўтаматычную дыягностыку, каб збіраць новыя падзеі.</string>
     <string name="settings_remote_diagnostics_logs_removed">Гэты пакет больш не захоўваецца. Яго адправілі, ён састарэў або выдалены з-за ліміту чаргі.</string>
     <string name="settings_remote_diagnostics_logs_help">Пакеты застаюцца на гэтай прыладзе, пакуль Mac mini іх не пацвердзіць. Калі ён недаступны, пакеты чакаюць у чарзе, а адпраўка паўтараецца пазней. Для адпраўкі патрэбны імпартаваны доступ. Для збору патрэбна ўключаная аўтаматычная дыягностыка. Пацверджаныя пакеты знікаюць. Ліміты: 7 дзён, 96 пакетаў, 6 МіБ.</string>
     <string name="settings_remote_diagnostics_logs_batch">Усе пакеты</string>

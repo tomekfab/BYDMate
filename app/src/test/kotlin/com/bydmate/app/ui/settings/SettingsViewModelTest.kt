@@ -1,9 +1,12 @@
 package com.bydmate.app.ui.settings
 
+import com.bydmate.app.diagnostics.awaitIdle
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
 import com.bydmate.app.data.automation.RouteNavigatorUris
+import com.bydmate.app.diagnostics.DiagnosticLogCapture
+import com.bydmate.app.diagnostics.DiagnosticUploadQueue
 import com.bydmate.app.diagnostics.Trace
 import com.bydmate.app.diagnostics.TraceArea
 import com.bydmate.app.diagnostics.TraceRecorder
@@ -43,7 +46,9 @@ import java.io.File
 import com.bydmate.app.data.repository.ChargeRepository
 import com.bydmate.app.data.repository.SettingsRepository
 import com.bydmate.app.data.repository.TripRepository
+import com.bydmate.app.service.PrivateUpdateFlow
 import com.bydmate.app.service.UpdateChecker
+import com.bydmate.app.service.UpdateRoute
 import com.bydmate.app.voice.openclaw.OpenClawConnectionCoordinator
 import com.bydmate.app.voice.openclaw.OpenClawRecoveryState
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +58,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,8 +134,13 @@ class SettingsViewModelTest {
     }
 
     private open class StubTripDao : TripDao {
+        override suspend fun countOtherTripsWithUsageIdentity(driveId: String, legId: String, tripId: Long): Int = 0
+        override suspend fun attachUsageCoverage(id: Long, driveId: String, legId: String, fuelKm: Double?, fuelMs: Long?, electricKm: Double?, electricMs: Long?, flags: Long?): Int = 0
         override suspend fun insert(trip: TripEntity): Long = 0L
         override suspend fun update(trip: TripEntity) {}
+        override suspend fun setFuelCoverageIfCountersMatch(id: Long, fuelStart: Double?, fuelEnd: Double?, coveredMs: Long) = 0
+        override suspend fun attachCountersIfUnchanged(id: Long, startTs: Long, endTs: Long, distanceKm: Double?, liters: Double?, hevKm: Double?, fuelStart: Double?, fuelEnd: Double?, hevStart: Double?, hevEnd: Double?) = 0
+        override suspend fun updatePricesIfUnchanged(id: Long, startTs: Long, kwh: Double?, liters: Double?, oldCost: Double?, oldFuelCost: Double?, cost: Double?, fuelCost: Double?) = 0
         override fun getAll(): Flow<List<TripEntity>> = flowOf(emptyList())
         override suspend fun getById(id: Long): TripEntity? = null
         override fun getByDateRange(from: Long, to: Long): Flow<List<TripEntity>> = flowOf(emptyList())
@@ -291,6 +303,7 @@ class SettingsViewModelTest {
         }
 
     private inner class ViewModelOptions {
+        var diagnosticCapture: DiagnosticLogCapture? = null
         var updateChecker: UpdateChecker? = null
         var ttsModelManager: com.bydmate.app.voice.TtsModelManager? = null
         var ttsEngine: com.bydmate.app.voice.TtsEngine? = null
@@ -442,11 +455,69 @@ class SettingsViewModelTest {
             openClawAssistant = options.openClawAssistant,
             openClawConnectionCoordinator = options.openClawConnectionCoordinator,
             remoteDiagnostics = mockk(relaxed = true),
+            diagnosticCapture = options.diagnosticCapture,
             assistantProbe = options.assistantProbe,
         )
     }
 
+    @Test
+    fun settingsSaveWritesFixedOutcome() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences(DiagnosticLogCapture.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(DiagnosticLogCapture.AUTOMATIC, true)
+            .putInt(DiagnosticLogCapture.CONSENT_VERSION, DiagnosticLogCapture.EXPANDED_VERSION).commit()
+        val queue = DiagnosticUploadQueue(java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "settings-diagnostics").toFile())
+        val capture = DiagnosticLogCapture(context, queue, mockk(relaxed = true))
+        capture.start()
+        try {
+            val vm = buildViewModel { diagnosticCapture = capture }
+            vm.saveUnits("synthetic-setting-value")
+            advanceUntilIdle()
+            capture.awaitIdle()
+            advanceUntilIdle()
+            capture.awaitIdle()
+            val events = File(context.noBackupFilesDir, "diagnostic-active/active").takeIf { it.exists() }
+                ?.readLines().orEmpty().filter { it.startsWith("e{") }.map { JSONObject(it.drop(1)) }
+                .filter { it.getString("type") == "app.action" }
+            assertEquals(listOf("started", "success"), events.map { it.getString("outcome") })
+            assertEquals(listOf("units", "units"), events.map { it.getString("target") })
+            assertEquals(1, events.map { it.getString("occurrenceId") }.distinct().size)
+            assertTrue(events.none { "synthetic-setting-value" in it.toString() })
+        } finally {
+            capture.stop()
+            prefs.edit().clear().commit()
+        }
+    }
+
     // --- Tests ---
+
+    @Test
+    fun expandedDiagnosticsDoesNotDeferFontScale() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences(DiagnosticLogCapture.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(DiagnosticLogCapture.AUTOMATIC, true)
+            .putInt(DiagnosticLogCapture.CONSENT_VERSION, DiagnosticLogCapture.EXPANDED_VERSION).commit()
+        val queue = DiagnosticUploadQueue(java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "sync-settings").toFile())
+        val capture = DiagnosticLogCapture(context, queue, mockk(relaxed = true))
+        capture.start()
+        try {
+            val vm = buildViewModel { diagnosticCapture = capture }
+            vm.setFontScale(1.3f)
+            vm.setFontScale(1.15f)
+            assertEquals(1.15f, vm.fontScale.value)
+            assertEquals(1.15f, LocalePreferences(context).getFontScale())
+            capture.awaitIdle()
+            val outcomes = File(context.noBackupFilesDir, "diagnostic-active/active").readLines()
+                .filter { it.startsWith("e{") }.map { JSONObject(it.drop(1)) }
+                .filter { it.optString("target") == "appearance" }
+            assertEquals(listOf("success", "success"), outcomes.map { it.getString("outcome") })
+            assertEquals(2, outcomes.map { it.getString("occurrenceId") }.distinct().size)
+        } finally {
+            capture.stop()
+            capture.awaitIdle()
+            prefs.edit().clear().commit()
+        }
+    }
 
     @Test
     fun `setFontScale writes through to LocalePreferences and updates the flow`() = runTest {
@@ -521,6 +592,20 @@ class SettingsViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle() // cancelled job must not resurrect state
 
         assertEquals(UpdateState.Idle, vm.uiState.value.updateDialogState)
+    }
+
+    @Test fun `private Settings check opens the shared private flow`() = runTest {
+        val updater = mockk<UpdateChecker>(relaxed = true)
+        val flow = mockk<PrivateUpdateFlow>(relaxed = true)
+        every { updater.route } returns UpdateRoute.Private
+        every { updater.privateFlow(any()) } returns flow
+        val vm = buildViewModel { updateChecker = updater }
+        vm.showUpdateDialog()
+        testDispatcher.scheduler.runCurrent()
+
+        coVerify(exactly = 1) { flow.check(manual = true) }
+        coVerify(exactly = 0) { updater.checkForUpdate(any(), any()) }
+        assertTrue(!vm.uiState.value.showUpdateDialog)
     }
 
     @Test fun `resetSeatChannel sets winner to UNKNOWN`() = runTest {
@@ -1178,7 +1263,7 @@ class SettingsViewModelTest {
         val file = File("/sdcard/Download/bydmate_backup_1.zip")
         val parts = setOf(com.bydmate.app.data.backup.BackupPart.TABLES)
         val calls = java.util.concurrent.atomic.AtomicInteger()
-        backupManager = mockk { every { restore(file, parts) } answers { calls.incrementAndGet(); error("broken") } }
+        backupManager = mockk { every { restoreAndRestart(file, parts, any(), any()) } answers { calls.incrementAndGet(); error("broken") } }
         val vm = buildViewModel().apply { ioDispatcher = testDispatcher }
 
         vm.restoreConfig(file, parts)

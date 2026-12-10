@@ -34,8 +34,32 @@ class TripRepository @Inject constructor(
     }
 
     suspend fun updateTrip(trip: TripEntity) {
-        tripDao.update(trip)
+        db.withTransaction {
+            val current = tripDao.getById(trip.id) ?: return@withTransaction
+            tripDao.update(trip.copy(observedEvidence = current.observedEvidence))
+        }
         invalidateEmaCache()
+    }
+
+    /** Apply importer-owned fields only when the calculation inputs still match. */
+    suspend fun updateImportedTrip(snapshot: TripEntity, updated: TripEntity): Boolean {
+        val changed = db.withTransaction {
+            val current = tripDao.getById(snapshot.id) ?: return@withTransaction false
+            if (current.startTs != snapshot.startTs || current.endTs != snapshot.endTs ||
+                current.source != snapshot.source || current.bydId != snapshot.bydId ||
+                current.distanceKm != snapshot.distanceKm || current.kwhConsumed != snapshot.kwhConsumed ||
+                current.socStart != snapshot.socStart || current.socEnd != snapshot.socEnd ||
+                current.odometerStartKm != snapshot.odometerStartKm || current.odometerEndKm != snapshot.odometerEndKm ||
+                current.odometerStartProvenance != snapshot.odometerStartProvenance ||
+                current.odometerEndProvenance != snapshot.odometerEndProvenance) return@withTransaction false
+            tripDao.update(current.copy(source = updated.source, bydId = updated.bydId,
+                distanceKm = updated.distanceKm, kwhConsumed = updated.kwhConsumed,
+                kwhPer100km = updated.kwhPer100km,
+                cost = if (updated.kwhConsumed != snapshot.kwhConsumed) null else current.cost))
+            true
+        }
+        if (changed) invalidateEmaCache()
+        return changed
     }
 
     /**
@@ -47,7 +71,27 @@ class TripRepository @Inject constructor(
      */
     suspend fun deleteTrip(trip: TripEntity) {
         db.withTransaction {
-            trip.bydId?.let { tripTombstoneDao.insert(TripTombstoneEntity(it)) }
+            val current = tripDao.getById(trip.id) ?: return@withTransaction
+            val driveId = current.usageDriveId
+            val legId = current.usageLegId
+            if (driveId != null && legId != null) {
+                val checkpoint = db.usageCheckpointDao().get(driveId, legId)
+                if (checkpoint != null) {
+                    db.usageCheckpointDao().suppress(driveId, legId)
+                    db.drivingUsageWindowDao().deleteOverlapping(driveId, legId, checkpoint.startTs, checkpoint.endTs ?: Long.MAX_VALUE)
+                }
+            }
+            // Only persisted ownership identifies a retired leg; time overlap alone is not proof.
+            val gaps = db.usageCoverageGapDao().all().filter {
+                it.reason == "checkpoint_expired" && it.legId != null &&
+                    ((driveId != null && legId != null && it.driveId == driveId && it.legId == legId) ||
+                        it.relatedTripId == current.id)
+            }
+            for (gap in gaps) {
+                db.usageCoverageGapDao().markDeleted(gap.id)
+                db.drivingUsageWindowDao().deleteOverlapping(gap.driveId, gap.legId!!, gap.startTs, gap.endTs)
+            }
+            current.bydId?.let { tripTombstoneDao.insert(TripTombstoneEntity(it)) }
             tripPointDao.deleteByTripId(trip.id)
             tripDao.deleteById(trip.id)
         }
