@@ -30,7 +30,6 @@ import dagger.hilt.android.EntryPointAccessors
 import kotlin.math.roundToInt
 import com.bydmate.app.diagnostics.Trace
 import com.bydmate.app.diagnostics.TraceArea
-import com.bydmate.app.ui.widget.LeftTapMode
 import com.bydmate.app.ui.widget.WidgetController
 import com.bydmate.app.ui.widget.WidgetPreferences
 import androidx.compose.foundation.BorderStroke
@@ -823,30 +822,14 @@ private fun WidgetSection() {
     val context = LocalContext.current
     val prefs = remember { WidgetPreferences(context) }
     val enabled by prefs.enabledFlow().collectAsStateWithLifecycle(initialValue = prefs.isEnabled())
-    // Read split feature state once at composition time to gate the left-tap mode chip.
-    val splitFeatureEnabled = remember {
-        EntryPointAccessors.fromApplication(context.applicationContext, ClusterEntryPoint::class.java)
-            .splitPreferences().isFeatureEnabled()
-    }
     val alpha by prefs.alphaFlow().collectAsStateWithLifecycle(initialValue = prefs.getAlpha())
     val scale by prefs.scaleFlow().collectAsStateWithLifecycle(initialValue = prefs.getScale())
-    val leftTapApp by prefs.leftTapAppFlow().collectAsStateWithLifecycle(
-        initialValue = WidgetPreferences.LeftTapAppState(
-            enabled = prefs.isLeftTapZoningEnabled(),
-            packageName = prefs.getLeftTapAppPackage(),
-            label = prefs.getLeftTapAppLabel(),
-        ),
-    )
-    val buttonsEnabled by prefs.buttonsEnabledFlow().collectAsStateWithLifecycle(
-        initialValue = prefs.isButtonsEnabled(),
-    )
     val hideOnYoutube by prefs.hideOnYoutubeFlow()
         .collectAsStateWithLifecycle(initialValue = prefs.isHideOnYoutube())
     val homeOnly by prefs.homeOnlyFlow()
         .collectAsStateWithLifecycle(initialValue = prefs.isHomeOnly())
     val hideInApps by prefs.hideInAppsFlow()
         .collectAsStateWithLifecycle(initialValue = prefs.getHideInApps())
-    var showLeftTapPicker by remember { mutableStateOf(false) }
     var showHideInAppsPicker by remember { mutableStateOf(false) }
 
     SectionHeader(text = stringResource(R.string.settings_widget_section_header))
@@ -946,72 +929,6 @@ private fun WidgetSection() {
         }
     }
 
-    SectionHeader(text = stringResource(R.string.settings_widget_tap_section_header))
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = CardSurfaceElevated),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SettingToggleRow(
-                title = stringResource(R.string.settings_widget_left_tap_zoning_label),
-                traceId = "widget_left_tap_zoning",
-                description = stringResource(R.string.settings_widget_left_tap_zoning_description),
-                checked = leftTapApp.enabled,
-                onCheckedChange = { prefs.setLeftTapZoningEnabled(it) },
-                enabled = enabled,
-            )
-            if (leftTapApp.enabled) {
-                SettingChipRow(
-                    title = stringResource(R.string.settings_widget_left_tap_mode_label),
-                    options = listOf(
-                        stringResource(R.string.settings_widget_left_tap_mode_app),
-                        stringResource(R.string.settings_widget_left_tap_mode_split),
-                    ),
-                    selectedIndex = if (leftTapApp.mode == LeftTapMode.APP) 0 else 1,
-                    onSelect = { idx ->
-                        if (leftTapModeSelectable(idx, splitFeatureEnabled)) {
-                            prefs.setLeftTapMode(if (idx == 0) LeftTapMode.APP else LeftTapMode.SPLIT)
-                        }
-                    },
-                    // Stays enabled with split off if SPLIT is still the saved mode, so the
-                    // user has a way to switch out of it (#188).
-                    enabled = leftTapModeChipEnabled(enabled, splitFeatureEnabled, leftTapApp.mode),
-                )
-            }
-            SettingToggleRow(
-                title = stringResource(R.string.settings_widget_buttons_label),
-                traceId = "widget_buttons",
-                description = stringResource(R.string.settings_widget_buttons_description),
-                checked = buttonsEnabled,
-                onCheckedChange = { prefs.setButtonsEnabled(it) },
-                enabled = enabled,
-            )
-            SettingValueRow(
-                title = stringResource(R.string.settings_widget_left_tap_label),
-                description = stringResource(R.string.settings_widget_left_tap_description),
-                value = leftTapApp.label,
-                onClick = { showLeftTapPicker = true },
-                enabled = leftTapApp.enabled && leftTapApp.mode == LeftTapMode.APP && enabled,
-            )
-        }
-    }
-
-    if (showLeftTapPicker) {
-        AppLaunchPickerDialog(
-            currentPackage = leftTapApp.packageName,
-            onDismiss = { showLeftTapPicker = false },
-            onSelect = { pkg, label ->
-                prefs.setLeftTapApp(pkg, label)
-                showLeftTapPicker = false
-            },
-            showMinimizeToggle = false,
-        )
-    }
-
     if (showHideInAppsPicker) {
         MultiAppPickerDialog(
             title = stringResource(R.string.settings_widget_hide_apps_label),
@@ -1024,24 +941,6 @@ private fun WidgetSection() {
         )
     }
 }
-
-/**
- * Whether the "left tap mode" chip row should be interactive. With the split feature off the
- * row still stays enabled if SPLIT is the saved mode, so the user has a way to switch out of
- * it instead of being stuck (#188).
- */
-internal fun leftTapModeChipEnabled(
-    widgetEnabled: Boolean,
-    splitFeatureEnabled: Boolean,
-    mode: LeftTapMode,
-): Boolean = widgetEnabled && (splitFeatureEnabled || mode == LeftTapMode.SPLIT)
-
-/**
- * Whether a chip tap (idx 0 = APP, idx 1 = SPLIT) should be applied. APP is always accepted;
- * SPLIT is ignored while the split feature is disabled.
- */
-internal fun leftTapModeSelectable(idx: Int, splitFeatureEnabled: Boolean): Boolean =
-    idx == 0 || splitFeatureEnabled
 
 @Composable
 private fun DisplaySection() {

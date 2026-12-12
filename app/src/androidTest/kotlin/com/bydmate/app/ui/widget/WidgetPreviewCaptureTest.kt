@@ -29,11 +29,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bydmate.app.data.nativestack.VehicleKind
-import com.bydmate.app.domain.calculator.Trend
-import com.bydmate.app.voice.HEARD_MAX_CHARS
-import com.bydmate.app.voice.VoiceLanguage
-import com.bydmate.app.voice.VoiceStage
-import com.bydmate.app.voice.VoiceStatus
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +43,7 @@ private fun previewScalePart(scale: Float): String = scale.toString().replace('.
 
 /**
  * Read-only visual evidence for the floating widget. This test renders fixed snapshots only:
- * it does not construct or start VoiceController, read vehicle state, or dispatch any action.
+ * it does not read vehicle state, start a split or dispatch any action.
  *
  * PNGs are intentionally retained at externalCacheDir/widget-preview so the operator can pull
  * and inspect them after the instrumented run.
@@ -87,9 +82,6 @@ class WidgetPreviewCaptureTest {
         var widgetBounds: ComposeRect? = null
         val geometry = AtomicReference<FrameGeometry?>(null)
         val drawn = CountDownLatch(1)
-        // Resolve per capture, rather than using an old wall-clock timestamp in every fixture.
-        val sessionStartedAt = preview.tripDurationMillis?.let { System.currentTimeMillis() - it }
-
         scenario.onActivity { activity ->
             val contentView = activity.findViewById<android.view.View>(android.R.id.content)
             activity.setContent {
@@ -144,20 +136,13 @@ class WidgetPreviewCaptureTest {
                                 FloatingWidgetView(
                                     soc = preview.soc,
                                     rangeKm = preview.rangeKm,
-                                    consumption = preview.consumption,
-                                    trend = preview.trend,
-                                    sessionStartedAt = sessionStartedAt,
                                     tripDistanceKm = preview.tripDistanceKm,
-                                    insideTemp = preview.insideTemp,
-                                    batTemp = preview.batTemp,
+                                    tripKwh = preview.tripKwh,
                                     voltage12v = preview.voltage12v,
                                     alpha = 1f,
                                     scaleFactor = preview.scaleFactor,
-                                    listening = preview.listening,
-                                    voice = preview.voice,
                                     kind = preview.kind,
-                                    fuelPercent = preview.fuelPercent,
-                                    fuelRangeKm = preview.fuelRangeKm,
+                                    buttons = preview.buttons,
                                 )
                             }
                         }
@@ -246,40 +231,25 @@ class WidgetPreviewCaptureTest {
     private fun previewCases(): List<PreviewCase> = buildList {
         Background.entries.forEach { background ->
             addAll(dataCases(background, scaleFactor = 1f))
-            VoiceStage.entries.forEach { stage ->
-                add(background.polishVoice(stage, TWENTY_CHARACTER_POLISH, speaking = false, scaleFactor = 1f))
-            }
         }
-
-        listOf(Background.LIGHT, Background.DARK).forEach { background ->
-            VoiceStage.entries.forEach { stage ->
-                add(background.polishVoice(stage, SIXTY_FOUR_CHARACTER_POLISH, speaking = true, scaleFactor = 1f))
-            }
-        }
-
         listOf(0.7f, 2f).forEach { scaleFactor ->
-            Background.entries.forEach { background ->
-                add(background.dataOk(scaleFactor))
-                add(background.polishVoice(VoiceStage.PROCESSING, SIXTY_FOUR_CHARACTER_POLISH, false, scaleFactor))
-                add(background.polishVoice(VoiceStage.REFUSED, null, false, scaleFactor))
-            }
+            Background.entries.forEach { background -> add(background.dataOk(scaleFactor)) }
         }
-
-        Background.entries.forEach { background ->
-            add(background.dataOk(scaleFactor = 1f, fontScale = 1.3f))
-            add(background.polishVoice(VoiceStage.CONFIRM_ON_SCREEN, null, speaking = false, scaleFactor = 1f, fontScale = 1.3f))
-        }
+        Background.entries.forEach { background -> add(background.dataOk(scaleFactor = 1f, fontScale = 1.3f)) }
     }
 
     private fun dataCases(background: Background, scaleFactor: Float): List<PreviewCase> = listOf(
         background.dataOk(scaleFactor),
         PreviewCase(background, scaleFactor, case = "data_warn", soc = 25),
         PreviewCase(background, scaleFactor, case = "data_crit", soc = 9, voltage12v = 11.7),
-        PreviewCase(background, scaleFactor, case = "data_null", soc = null, rangeKm = null, consumption = null,
-            tripDurationMillis = null, tripDistanceKm = null, insideTemp = null, batTemp = null, voltage12v = null),
-        PreviewCase(background, scaleFactor, case = "data_hybrid", kind = VehicleKind.HYBRID, fuelPercent = 61, fuelRangeKm = 478),
-        PreviewCase(background, scaleFactor, case = "data_listening", listening = true,
-            voice = VoiceStatus(VoiceStage.LISTENING, null, false, VoiceLanguage.PL)),
+        PreviewCase(background, scaleFactor, case = "data_null", soc = null, rangeKm = null,
+            tripDistanceKm = null, tripKwh = null, voltage12v = null),
+        PreviewCase(background, scaleFactor, case = "data_hybrid", kind = VehicleKind.HYBRID),
+        PreviewCase(background, scaleFactor, case = "opening",
+            buttons = WidgetButtonsState(pocketCasts = SplitButtonState.OPENING)),
+        PreviewCase(background, scaleFactor, case = "not_installed",
+            buttons = WidgetButtonsState(spotify = SplitButtonState.NOT_INSTALLED)),
+        PreviewCase(background, scaleFactor, case = "heat_on", buttons = WidgetButtonsState(heatOn = true)),
     )
 
     private fun Background.dataOk(scaleFactor: Float, fontScale: Float = 1f) = PreviewCase(
@@ -289,20 +259,6 @@ class WidgetPreviewCaptureTest {
         case = "data_ok",
     )
 
-    private fun Background.polishVoice(
-        stage: VoiceStage,
-        heard: String?,
-        speaking: Boolean,
-        scaleFactor: Float,
-        fontScale: Float = 1f,
-    ) = PreviewCase(
-        this,
-        scaleFactor,
-        fontScale,
-        "pl_${stage.filePart}${if (speaking) "_speaking" else ""}",
-        voice = VoiceStatus(stage, heard, speaking, VoiceLanguage.PL),
-    )
-
     private data class PreviewCase(
         val background: Background,
         val scaleFactor: Float,
@@ -310,18 +266,11 @@ class WidgetPreviewCaptureTest {
         val case: String,
         val soc: Int? = 74,
         val rangeKm: Double? = 318.0,
-        val consumption: Double? = 16.2,
-        val trend: Trend = Trend.FLAT,
-        val tripDurationMillis: Long? = TimeUnit.MINUTES.toMillis(24),
         val tripDistanceKm: Double? = 18.4,
-        val insideTemp: Int? = 22,
-        val batTemp: Int? = 25,
-        val voltage12v: Double? = 12.4,
-        val listening: Boolean = false,
-        val voice: VoiceStatus = VoiceStatus.IDLE,
+        val tripKwh: Double? = 3.1,
+        val voltage12v: Double? = 12.6,
         val kind: VehicleKind = VehicleKind.EV,
-        val fuelPercent: Int? = null,
-        val fuelRangeKm: Int? = null,
+        val buttons: WidgetButtonsState = WidgetButtonsState(),
     ) {
         val fileName: String
             get() = "${background.filePart}_${previewScalePart(scaleFactor)}_${case}${if (fontScale == 1f) "" else "_font_${previewScalePart(fontScale)}"}.png"
@@ -339,19 +288,9 @@ class WidgetPreviewCaptureTest {
         SKY("sky"),
     }
 
-    private val VoiceStage.filePart: String
-        get() = name.lowercase()
-
     private companion object {
         const val OUTPUT_DIRECTORY = "widget-preview"
-        const val EXPECTED_CAPTURE_COUNT = 107
-        const val TWENTY_CHARACTER_POLISH = "zamknij okno, proszę"
-        const val SIXTY_FOUR_CHARACTER_POLISH = "proszę zamknij wszystkie okna i natychmiast potwierdź wykonanie!"
-
-        init {
-            check(TWENTY_CHARACTER_POLISH.length == 20)
-            check(SIXTY_FOUR_CHARACTER_POLISH.length == HEARD_MAX_CHARS)
-        }
-
+        // 3 backgrounds x 8 data and button cases, 2 sizes x 3 backgrounds, 3 at font scale 1.3.
+        const val EXPECTED_CAPTURE_COUNT = 33
     }
 }

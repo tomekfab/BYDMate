@@ -293,8 +293,6 @@ class AgentToolsAutomationTest {
     @Test fun create_automation_invalid_trigger_kind_reports_error() = runTest {
         coEvery { ruleDao.getAllList() } returns emptyList()
 
-        // "button_press" became a real kind, so pin the else-branch with a
-        // genuinely unknown kind.
         val out = JSONObject(tools().execute(call("create_automation", createArgs(
             trigger = """{"kind":"foo"}"""))))
 
@@ -444,7 +442,7 @@ class AgentToolsAutomationTest {
         coVerify(exactly = 0) { ruleDao.insert(any()) }
     }
 
-    // --- create_automation: voice and button_press triggers ---
+    // --- create_automation: voice triggers (button_press removed in 6.9) ---
 
     @Test fun `create with voice trigger saves phrase`() = runTest {
         coEvery { ruleDao.getAllList() } returns emptyList()
@@ -522,27 +520,12 @@ class AgentToolsAutomationTest {
         coVerify(exactly = 0) { ruleDao.insert(any()) }
     }
 
-    @Test fun `create with button press trigger saves button number`() = runTest {
+    @Test fun `the widget button trigger can no longer be created`() = runTest {
         coEvery { ruleDao.getAllList() } returns emptyList()
-        val saved = slot<RuleEntity>()
-        coEvery { ruleDao.insert(capture(saved)) } returns 1L
         val out = JSONObject(tools().execute(call("create_automation",
             createArgs(trigger = """{"kind":"button_press","button":2}"""))))
-        assertTrue(out.getBoolean("ok"))
-        val t = TriggerDef.listFromJson(saved.captured.triggers).single()
-        assertEquals("button_press", t.kind)
-        assertEquals("button", t.param)
-        assertEquals("2", t.value)
-    }
-
-    @Test fun `button press trigger with invalid number is rejected`() = runTest {
-        coEvery { ruleDao.getAllList() } returns emptyList()
-        for (arg in listOf("""{"kind":"button_press","button":0}""",
-                           """{"kind":"button_press","button":5}""",
-                           """{"kind":"button_press"}""")) {
-            val out = JSONObject(tools().execute(call("create_automation", createArgs(trigger = arg))))
-            assertTrue(out.has("error"))
-        }
+        assertTrue(out.getString("error").contains("niedozwolony typ wyzwalacza"))
+        coVerify(exactly = 0) { ruleDao.insert(any()) }
     }
 
     // --- create_automation: app_launch action and time_range weekdays ---

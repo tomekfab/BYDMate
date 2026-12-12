@@ -46,6 +46,14 @@ class WidgetStyleTest {
     @Test fun `text secondary has 4_5 contrast on worst backdrops`() =
         assertContrast("textSecondary", WidgetStyle.textSecondary)
 
+    @Test fun `text muted has 4_5 contrast on worst backdrops`() =
+        assertContrast("textMuted", WidgetStyle.textMuted)
+
+    @Test fun `battery and petrol accents have 4_5 contrast on worst backdrops`() {
+        assertContrast("battery", WidgetStyle.battery)
+        assertContrast("petrol", WidgetStyle.petrol)
+    }
+
     @Test fun `warn has 4_5 contrast on worst backdrops`() =
         assertContrast("warn", WidgetStyle.warn)
 
@@ -84,9 +92,18 @@ class WidgetStyleTest {
         assertEquals(Status.OK, widgetVoltStatus(null))
     }
 
-    @Test fun `widget footprint is unchanged`() {
-        assertEquals(260, WidgetStyle.WIDTH_DP)
-        assertEquals(108, WidgetStyle.HEIGHT_DP)
+    @Test fun `widget footprint is layout A`() {
+        assertEquals(316, WidgetStyle.WIDTH_DP)
+        assertEquals(155, WidgetStyle.HEIGHT_DP)
+    }
+
+    @Test fun `three buttons and the padding fill the widget height exactly`() {
+        assertEquals(
+            WidgetStyle.HEIGHT_DP,
+            2 * WidgetStyle.PADDING_DP + 3 * WidgetStyle.BUTTON_HEIGHT_DP + 2 * WidgetStyle.BUTTON_GAP_DP,
+        )
+        assertEquals(100, WidgetStyle.BUTTON_WIDTH_DP)
+        assertEquals(43, WidgetStyle.BUTTON_HEIGHT_DP)
     }
 
     private fun assertWarningStrings(locale: String) {

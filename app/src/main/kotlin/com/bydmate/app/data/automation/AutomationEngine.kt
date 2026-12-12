@@ -91,7 +91,7 @@ class AutomationEngine @Inject @Suppress("LongParameterList") constructor( // Hi
         // start after a reboot is never taken for our restart.
         private const val SELF_RESTART_CLOCK_TOLERANCE_MS = 5_000L
 
-        // Steering-wheel key trigger: manual only, like button_press. Fires from
+        // Steering-wheel key trigger: manual only. Fires from
         // the a11y key filter through onSteeringKey(), never from the poll.
         const val TRIGGER_KIND_STEERING_KEY = "steering_key"
         const val TRIGGER_PARAM_STEERING_KEY = "steering_key"
@@ -456,19 +456,9 @@ class AutomationEngine @Inject @Suppress("LongParameterList") constructor( // Hi
     }
 
     /**
-     * Direct, explicit entry point for a widget button press. Runs every ENABLED
-     * rule whose button_press trigger value equals [buttonId] immediately —
-     * independent of the 3-second poll. See [fireManualTrigger] for the semantics.
-     *
-     * Returns the number of rules matched by button number (0 ⇒ caller shows the
-     * "no rules for button N" toast).
-     */
-    suspend fun onButtonPress(buttonId: Int): Int =
-        fireManualTrigger("button_press", buttonId.toString())
-
-    /**
      * Direct entry point for a steering-wheel key bound to a rule, called from the
-     * a11y key filter. Same manual semantics as [onButtonPress].
+     * a11y key filter. Runs immediately, independent of the 3-second poll; see
+     * [fireManualTrigger] for the semantics.
      *
      * Returns the number of rules matched by keycode (0 ⇒ nothing was bound to it).
      */
@@ -555,11 +545,10 @@ class AutomationEngine @Inject @Suppress("LongParameterList") constructor( // Hi
             "time_range" -> evaluateSchedule(trigger)
             "service_start" -> serviceStartActive
             "network_available" -> networkAvailableEdge
-            // Button-press triggers never match during the 3-second poll. They
-            // fire only through the explicit onButtonPress() entry point, so a
-            // rule built around a widget button can't be triggered by polling.
-            // Same for steering-wheel keys: only the a11y filter fires them,
-            // through onSteeringKey(). Voice is fired on demand via fireVoiceRule.
+            // Event triggers never match during the 3-second poll. Steering-wheel keys
+            // fire only through onSteeringKey(), voice on demand via fireVoiceRule. The
+            // widget button trigger (removed in 6.9) has no entry point left, so an old
+            // rule that still carries it never fires.
             "button_press", TRIGGER_KIND_STEERING_KEY, "voice" -> false
             // One-shot: from its moment for a day, screen on. The rule is switched off once it fires.
             OneShotTrigger.KIND ->
