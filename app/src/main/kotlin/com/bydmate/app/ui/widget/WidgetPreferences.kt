@@ -6,9 +6,6 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 
-/** What the left-third tap should do when zoning is enabled. */
-enum class LeftTapMode { APP, SPLIT }
-
 /**
  * Thin wrapper around the "bydmate_widget" SharedPreferences file.
  * Keeps the keys in one place and exposes a Flow so Settings UI can react
@@ -20,7 +17,7 @@ class WidgetPreferences(private val prefs: SharedPreferences) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     )
 
-    init { migrateLegacyLeftTapKey() }
+    init { removeRetiredKeys() }
 
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
@@ -92,102 +89,6 @@ class WidgetPreferences(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_HIDDEN_UNTIL_LAUNCH, hidden).apply()
     }
 
-    /**
-     * When true, the LEFT third of the widget launches the configured app
-     * (default Yandex Navigator). The rest opens BYDMate. When false, a tap
-     * anywhere opens BYDMate — historical behaviour.
-     */
-    fun isLeftTapZoningEnabled(): Boolean =
-        prefs.getBoolean(KEY_LEFT_TAP_ZONING, false)
-
-    fun setLeftTapZoningEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_LEFT_TAP_ZONING, enabled).apply()
-    }
-
-    fun getLeftTapAppPackage(): String =
-        prefs.getString(KEY_LEFT_TAP_APP_PKG, DEFAULT_LEFT_TAP_APP_PKG) ?: DEFAULT_LEFT_TAP_APP_PKG
-
-    fun getLeftTapAppLabel(): String =
-        prefs.getString(KEY_LEFT_TAP_APP_LABEL, DEFAULT_LEFT_TAP_APP_LABEL) ?: DEFAULT_LEFT_TAP_APP_LABEL
-
-    fun setLeftTapApp(packageName: String, label: String) {
-        prefs.edit()
-            .putString(KEY_LEFT_TAP_APP_PKG, packageName)
-            .putString(KEY_LEFT_TAP_APP_LABEL, label)
-            .apply()
-    }
-
-    fun getLeftTapMode(): LeftTapMode =
-        prefs.getString(KEY_LEFT_TAP_MODE, null)
-            ?.let { runCatching { LeftTapMode.valueOf(it) }.getOrNull() }
-            ?: LeftTapMode.APP
-
-    fun setLeftTapMode(mode: LeftTapMode) {
-        prefs.edit().putString(KEY_LEFT_TAP_MODE, mode.name).apply()
-    }
-
-    data class LeftTapAppState(
-        val enabled: Boolean,
-        val packageName: String,
-        val label: String,
-        val mode: LeftTapMode = LeftTapMode.APP,
-    )
-
-    fun leftTapAppFlow(): Flow<LeftTapAppState> = callbackFlow {
-        fun snapshot() = LeftTapAppState(
-            enabled = isLeftTapZoningEnabled(),
-            packageName = getLeftTapAppPackage(),
-            label = getLeftTapAppLabel(),
-            mode = getLeftTapMode(),
-        )
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
-            if (changedKey == KEY_LEFT_TAP_ZONING ||
-                changedKey == KEY_LEFT_TAP_APP_PKG ||
-                changedKey == KEY_LEFT_TAP_APP_LABEL ||
-                changedKey == KEY_LEFT_TAP_MODE
-            ) {
-                trySend(snapshot())
-            }
-        }
-        trySend(snapshot())
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    /**
-     * When true, the widget shows the 6 automation buttons: a single tap on the
-     * right zone slides them out, a double tap opens BYDMate. Default off — until
-     * the user opts in, a single tap keeps its historical "open BYDMate" behavior
-     * and the window stays 260x108.
-     */
-    fun isButtonsEnabled(): Boolean = prefs.getBoolean(KEY_BUTTONS_ENABLED, false)
-
-    fun setButtonsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BUTTONS_ENABLED, enabled).apply()
-    }
-
-    fun buttonsEnabledFlow(): Flow<Boolean> = callbackFlow {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
-            if (changedKey == KEY_BUTTONS_ENABLED) trySend(isButtonsEnabled())
-        }
-        trySend(isButtonsEnabled())
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    /**
-     * Icon catalog id shown on expandable button [number] instead of its digit.
-     * Null = no icon chosen, the button keeps showing the number.
-     */
-    fun buttonIconId(number: Int): String? = prefs.getString(buttonIconKey(number), null)
-
-    fun setButtonIconId(number: Int, id: String?) {
-        val key = buttonIconKey(number)
-        val editor = prefs.edit()
-        if (id == null) editor.remove(key) else editor.putString(key, id)
-        editor.apply()
-    }
-
     fun isHideOnYoutube(): Boolean = prefs.getBoolean(KEY_HIDE_ON_YOUTUBE, false)
 
     fun setHideOnYoutube(hide: Boolean) {
@@ -240,16 +141,15 @@ class WidgetPreferences(private val prefs: SharedPreferences) {
         awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    private fun migrateLegacyLeftTapKey() {
-        if (!prefs.contains(LEGACY_KEY_LEFT_TAP_NAVIGATOR)) return
-        val editor = prefs.edit().remove(LEGACY_KEY_LEFT_TAP_NAVIGATOR)
-        // Only copy legacy value if the new key has not been written yet.
-        // Protects against multi-process race where another instance already
-        // migrated and the user has since changed the setting.
-        if (!prefs.contains(KEY_LEFT_TAP_ZONING)) {
-            val legacy = prefs.getBoolean(LEGACY_KEY_LEFT_TAP_NAVIGATOR, false)
-            editor.putBoolean(KEY_LEFT_TAP_ZONING, legacy)
-        }
+    /**
+     * 6.9 removed the left-tap zone and the slide-out button panel. Their saved values are
+     * deleted once; an install that never had them writes nothing.
+     */
+    private fun removeRetiredKeys() {
+        val present = RETIRED_KEYS.filter(prefs::contains)
+        if (present.isEmpty()) return
+        val editor = prefs.edit()
+        present.forEach(editor::remove)
         editor.apply()
     }
 
@@ -261,19 +161,22 @@ class WidgetPreferences(private val prefs: SharedPreferences) {
         const val KEY_ALPHA = "widget_alpha"
         const val KEY_SCALE = "widget_scale"
         const val KEY_HIDDEN_UNTIL_LAUNCH = "widget_hidden_until_launch"
-        const val LEGACY_KEY_LEFT_TAP_NAVIGATOR = "widget_left_tap_navigator"
-        const val KEY_LEFT_TAP_ZONING = "widget_left_tap_zoning"
-        const val KEY_LEFT_TAP_APP_PKG = "widget_left_tap_app_pkg"
-        const val KEY_LEFT_TAP_APP_LABEL = "widget_left_tap_app_label"
-        const val KEY_LEFT_TAP_MODE = "widget_left_tap_mode"
-        const val KEY_BUTTONS_ENABLED = "widget_buttons_enabled"
         const val KEY_HIDE_ON_YOUTUBE = "widget_hide_on_youtube"
         const val KEY_HIDE_IN_APPS = "widget_hide_in_apps"
         const val KEY_HOME_ONLY = "widget_home_only"
-        const val KEY_BUTTON_ICON_PREFIX = "widget_button_icon_"
-        fun buttonIconKey(number: Int): String = "$KEY_BUTTON_ICON_PREFIX$number"
-        const val DEFAULT_LEFT_TAP_APP_PKG = "ru.yandex.yandexnavi"
-        const val DEFAULT_LEFT_TAP_APP_LABEL = "Nawigator Yandex"
+        /** Settings of the left-tap zone and the button panel, both removed in 6.9. */
+        private val RETIRED_KEYS = listOf(
+            "widget_left_tap_navigator",
+            "widget_left_tap_zoning",
+            "widget_left_tap_app_pkg",
+            "widget_left_tap_app_label",
+            "widget_left_tap_mode",
+            "widget_buttons_enabled",
+            "widget_button_icon_1",
+            "widget_button_icon_2",
+            "widget_button_icon_3",
+            "widget_button_icon_4",
+        )
         const val SCALE_MIN = 0.7f
         const val SCALE_MAX = 2.0f
     }

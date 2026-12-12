@@ -402,11 +402,10 @@ class RealRangePreviewCaptureTest {
         ) {
             Box(Modifier.onGloballyPositioned { onMarked(it.boundsInRoot()) }) {
                 FloatingWidgetView(
-                    soc = 62, rangeKm = 38.0, consumption = 16.2, trend = Trend.FLAT,
-                    sessionStartedAt = now - 24 * 60_000L, tripDistanceKm = 18.4,
-                    insideTemp = 22, batTemp = 25, voltage12v = 13.1, alpha = 1f,
+                    soc = 62, rangeKm = 38.0, tripDistanceKm = 18.4, tripKwh = null,
+                    voltage12v = 13.1, alpha = 1f,
                     scaleFactor = scaleFactor,
-                    kind = VehicleKind.HYBRID, fuelPercent = 70, fuelRangeKm = 560,
+                    kind = VehicleKind.HYBRID,
                     petrol = HybridPetrolPresentation(0.2, 6.5, litresPartial = false, ratePartial = false),
                     realRange = range,
                 )

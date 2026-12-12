@@ -65,7 +65,8 @@ class SplitHowToHintTest {
             val lc = localized(lang)
             val p = lc.getString(R.string.settings_split_howto_body).split("\n")
             assertTrue("[$lang] widget paragraph is not the second one: ${p[1]}",
-                p[1].contains(lc.getString(R.string.settings_widget_left_tap_mode_split)))
+                p[1].contains(lc.getString(R.string.widget_app_pocket_casts)) &&
+                    p[1].contains(lc.getString(R.string.widget_app_spotify)) && p[1].contains("Waze"))
             assertTrue("[$lang] automation paragraph is not the third one: ${p[2]}",
                 p[2].contains(lc.getString(R.string.automation_action_split_screen_toggle)))
             assertTrue("[$lang] voice paragraph is not the fourth one: ${p[3]}",
@@ -76,7 +77,7 @@ class SplitHowToHintTest {
     @Test fun `Polish fallback body reads as an instruction, not a telegram`() {
         val body = localized("ru").getString(R.string.settings_split_howto_body)
         assertTrue("intro sentence missing: $body", body.startsWith("Podział ekranu można włączyć"))
-        assertTrue("widget path missing: $body", body.contains("lewej jednej trzeciej", ignoreCase = true))
+        assertTrue("widget path missing: $body", body.contains("przyciski Pocket Casts i Spotify", ignoreCase = true))
         assertTrue("automation path missing: $body", body.contains("automatyzacje", ignoreCase = true))
         assertTrue("voice path missing: $body", body.contains("Głosem", ignoreCase = true))
     }
@@ -99,23 +100,12 @@ class SplitHowToHintTest {
         }
     }
 
-    @Test fun `body quotes the real widget menu path of its own locale`() {
-        // The first line must send the user to settings entries that actually exist, spelled the
-        // way the app spells them: widget tap -> tap zones -> left-tap action -> start split screen.
-        // Renaming any of them must break this test.
-        val menuLabels = listOf(
-            R.string.settings_widget_tap_section_header,
-            R.string.settings_widget_left_tap_zoning_label,
-            R.string.settings_widget_left_tap_mode_label,
-            R.string.settings_widget_left_tap_mode_split,
-        )
+    @Test fun `body no longer points at the removed widget tap zone`() {
+        // 6.9 replaced the left-tap zone with fixed split buttons on the widget.
         for (lang in locales) {
-            val lc = localized(lang)
-            val body = lc.getString(R.string.settings_split_howto_body)
-            for (res in menuLabels) {
-                val label = lc.getString(res)
-                assertTrue("[$lang] hint body must name the settings entry «$label»: $body", body.contains(label))
-            }
+            val body = localized(lang).getString(R.string.settings_split_howto_body)
+            assertTrue("[$lang] hint still describes the left third: $body",
+                listOf("left third", "lewej jednej trzeciej", "terço esquerdo", "左侧三分之一").none { body.contains(it) })
         }
     }
 

@@ -122,7 +122,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
@@ -215,8 +214,6 @@ import com.bydmate.app.ui.components.AppLaunchPickerDialog
 import com.bydmate.app.ui.settings.LearnButtonDialog
 import com.bydmate.app.ui.components.bydSwitchColors
 import com.bydmate.app.ui.theme.*
-import com.bydmate.app.ui.widget.WidgetButtonIcons
-import com.bydmate.app.ui.widget.WidgetPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -1845,8 +1842,6 @@ private fun RowButtons(showArrows: Boolean, onMoveUp: (() -> Unit)?, onMoveDown:
     }
 }
 
-/** Icons per row in the widget-button icon picker menu. */
-private const val ICON_PICKER_COLUMNS = 6
 
 private fun triggerIcon(kind: String): ImageVector = when (kind) {
     "place_enter", "place_exit" -> Icons.Outlined.Place
@@ -1933,8 +1928,9 @@ private fun TriggerRow(
                 "place_enter", "place_exit" -> PlaceTriggerControls(trigger, places, onUpdate)
                 "time_of_day" -> TimeOfDayTriggerControls(trigger, onUpdate)
                 "time_range" -> ScheduleTriggerControls(trigger, onUpdate)
-                "service_start", "network_available" -> Unit
-                "button_press" -> ButtonPressTriggerControls(trigger, onUpdate)
+                // A widget button trigger (removed in 6.9) is still listed so the user can delete
+                // it; it has nothing left to set and never fires.
+                "service_start", "network_available", "button_press" -> Unit
                 AutomationEngine.TRIGGER_KIND_STEERING_KEY ->
                     SteeringKeyTriggerControls(trigger, highlight = Missing.Key(n) in missing, onUpdate = onUpdate)
                 "voice" -> VoiceTriggerControls(trigger, onUpdate)
@@ -2319,112 +2315,6 @@ private fun VoiceTriggerControls(trigger: TriggerDef, onUpdate: (TriggerDef) -> 
         placeholder = stringResource(R.string.automation_trigger_voice_phrase_label),
         modifier = Modifier.fillMaxWidth(),
     )
-}
-
-@Composable
-private fun ButtonPressTriggerControls(
-    trigger: TriggerDef,
-    onUpdate: (TriggerDef) -> Unit,
-) {
-    val context = LocalContext.current
-    val current = trigger.value.toIntOrNull() ?: 1
-    val labels = (1..4).map { stringResource(R.string.automation_trigger_button_label, it) }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DropdownField(
-            text = labels.getOrElse(current - 1) { current.toString() },
-            items = labels,
-            onSelect = { i ->
-                onUpdate(
-                    trigger.copy(
-                        value = (i + 1).toString(),
-                        displayName = context.getString(R.string.automation_trigger_button_label, i + 1),
-                    )
-                )
-            },
-        )
-        ButtonIconPicker(buttonNumber = current)
-    }
-}
-
-/**
- * Picks the icon drawn on widget button [buttonNumber] instead of its digit. The
- * icon belongs to the button, not to the rule: it is written to widget prefs right
- * away, so if two rules share a button the last choice wins. Tapping the selected
- * icon again clears it and the button goes back to showing its number.
- */
-@Composable
-private fun ButtonIconPicker(buttonNumber: Int) {
-    val context = LocalContext.current
-    val prefs = remember(context) { WidgetPreferences(context) }
-    var selectedId by remember(buttonNumber) { mutableStateOf(prefs.buttonIconId(buttonNumber)) }
-    var open by remember { mutableStateOf(false) }
-    val selected = WidgetButtonIcons.find(selectedId)
-
-    Box {
-        Box(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .size(FIELD_HEIGHT)
-                .clip(FIELD_SHAPE)
-                .background(CardSurface)
-                .border(1.dp, CardBorder, FIELD_SHAPE)
-                .clickable { open = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = selected?.vector ?: Icons.Outlined.AddPhotoAlternate,
-                contentDescription = stringResource(R.string.widget_button_icon_hint),
-                tint = if (selected != null) AccentGreen else TextSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            ScaledDialogContent {
-                Text(
-                    stringResource(R.string.widget_button_icon_hint),
-                    fontSize = 14.sp,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(12.dp, 6.dp),
-                )
-                WidgetButtonIcons.CATALOG.chunked(ICON_PICKER_COLUMNS).forEach { row ->
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
-                        row.forEach { entry ->
-                            val isSelected = entry.id == selectedId
-                            Box(
-                                modifier = Modifier
-                                    .padding(2.dp)
-                                    .background(
-                                        if (isSelected) AccentGreen.copy(alpha = 0.18f) else CardSurface,
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) AccentGreen else CardBorder,
-                                        RoundedCornerShape(6.dp),
-                                    )
-                                    .clickable {
-                                        val next = if (isSelected) null else entry.id
-                                        selectedId = next
-                                        prefs.setButtonIconId(buttonNumber, next)
-                                        Log.i("AutomationScreen", "button $buttonNumber icon=$next")
-                                    }
-                                    .padding(6.dp)
-                                    .size(22.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = entry.vector,
-                                    contentDescription = stringResource(entry.labelRes),
-                                    tint = if (isSelected) AccentGreen else TextSecondary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -3393,10 +3283,6 @@ private fun AddTriggerButton(
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.automation_trigger_type_internet), fontSize = EDITOR_TEXT) },
                     onClick = { add(newNetworkAvailableTrigger(context)) }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.automation_trigger_type_button_press), fontSize = EDITOR_TEXT) },
-                    onClick = { add(newButtonPressTrigger(1)) }
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.automation_trigger_type_steering_key), fontSize = EDITOR_TEXT) },

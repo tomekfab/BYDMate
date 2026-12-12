@@ -9,7 +9,8 @@ Full releases with APKs: <https://github.com/AndyShaman/BYDMate/releases>.
 ## [Unreleased]
 
 ### Added
-- Home-screen icon “Waze + Pocket Casts”: one tap opens both apps in the split set in Settings → Split screen and saves them as the last pair, so the widget's split tap opens them too. Every tap opens the pair; it never closes the split. To open the pair at car start, add a “BYDMate startup” rule with the “Split screen” action.
+- Floating widget buttons (6.9): “Pocket Casts” and “Spotify” open that app next to Waze in the split set in Settings → Split screen; “Seat + wheel” turns on driver seat heating at level 1 and steering wheel heating, and turns both off when either is on. A split button says “Not installed” and does nothing when Waze or its app is missing. Spotify's package is assumed to be `com.spotify.music`. Not yet checked in a car.
+- Home-screen icon “Waze + Pocket Casts”: one tap opens both apps in the split set in Settings → Split screen and saves them as the last pair. Every tap opens the pair; it never closes the split. To open the pair at car start, add a “BYDMate startup” rule with the “Split screen” action.
 - Native 50/50 split (DiLink 5.0): the pair's second app now opens in the other half by itself. The car's app picker appears only when that app is not installed. Not yet checked in a car.
 - Real range for plug-in hybrids on Home, Stats, the floating widget and the service notification. BYDMate learns how far your car really goes per 1% battery and per litre, for each outside-temperature band, and shows a likely range next to the car's own figure. It starts from your estimates (80 km per battery, 800 km per tank by default), is seeded once from your past trips, and replaces the estimates as you drive.
 - Range setup in Settings: engine start level, tank size and your two estimates, plus "Learned so far", "Reset learning" and a copyable learning diagnostics block. Home asks for it once on first launch.
@@ -20,9 +21,15 @@ Full releases with APKs: <https://github.com/AndyShaman/BYDMate/releases>.
 - Experimental Waze HUD feed, off by default: distance and street from the active Waze window, without an arrow. Unchanged readings expire after 10 seconds. Replay-tested on one Polish, metric route; physical-car behavior remains unverified.
 
 ### Changed
+- The floating widget is now 316 × 155 dp: the range with its battery and petrol parts (electric cars: battery percent) and this drive on the left, three buttons on the right. A tap on the range opens BYDMate at once; there is no double tap any more. A low 12 V battery replaces the drive line and colours the frame.
+- The floating widget no longer shows voice status; the voice assistant has its own panel.
 - New installs no longer get the starter templates added as disabled rules; add them from Automate → Templates. Existing rules are untouched.
 - The Insight card and the recent-trips list left Home. Trips are under Stats; battery details stay in the Tech panel (Home → Car details).
 - Voice answers, Telegram reports, the AI agent and automation range triggers still use the car's own range.
+
+### Removed
+- Floating widget: the left-tap zone and its settings, and the slide-out panel of 4 automation buttons. Their saved settings are deleted on upgrade.
+- Automate: the “Button press” trigger, also from what the AI agent can create. Existing rules that use it stay listed but no longer fire.
 
 ### Fixed
 - Tailscale for the OpenClaw assistant: the connect request now also reaches a Tailscale app that the head unit force-stopped (Android dropped it silently before), and while the assistant keeps failing to connect, BYDMate asks Tailscale to connect again at most every 5 minutes instead of only at service start, screen wake or a new network.

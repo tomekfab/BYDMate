@@ -3,12 +3,9 @@ package com.bydmate.app.ui.widget
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-
-// LeftTapMode is in the same package (com.bydmate.app.ui.widget) — no import needed.
 
 class WidgetPreferencesTest {
 
@@ -102,106 +99,6 @@ class WidgetPreferencesTest {
         assertFalse(prefs.isHiddenUntilAppLaunch())
     }
 
-    @Test fun `leftTapZoning defaults to false`() {
-        assertFalse(prefs.isLeftTapZoningEnabled())
-    }
-
-    @Test fun `setLeftTapZoning true is persisted`() {
-        prefs.setLeftTapZoningEnabled(true)
-        assertTrue(prefs.isLeftTapZoningEnabled())
-    }
-
-    @Test fun `buttonsEnabled defaults to false`() {
-        assertFalse(prefs.isButtonsEnabled())
-    }
-
-    @Test fun `setButtonsEnabled true is persisted`() {
-        prefs.setButtonsEnabled(true)
-        assertTrue(prefs.isButtonsEnabled())
-    }
-
-    @Test fun `setButtonsEnabled toggles back to false`() {
-        prefs.setButtonsEnabled(true)
-        prefs.setButtonsEnabled(false)
-        assertFalse(prefs.isButtonsEnabled())
-    }
-
-    @Test fun `leftTapAppPackage defaults to Yandex Navigator`() {
-        assertEquals("ru.yandex.yandexnavi", prefs.getLeftTapAppPackage())
-    }
-
-    @Test fun `leftTapAppLabel defaults to Polish Yandex Navigator name`() {
-        assertEquals("Nawigator Yandex", prefs.getLeftTapAppLabel())
-    }
-
-    @Test fun `persisted custom leftTap app label remains untouched`() {
-        store[WidgetPreferences.KEY_LEFT_TAP_APP_LABEL] = "Mój własny Nawigator"
-        val restored = WidgetPreferences(fakeSharedPrefs(store))
-        assertEquals("Mój własny Nawigator", restored.getLeftTapAppLabel())
-    }
-
-    @Test fun `setLeftTapApp stores both package and label`() {
-        prefs.setLeftTapApp("com.spotify.music", "Spotify")
-        assertEquals("com.spotify.music", prefs.getLeftTapAppPackage())
-        assertEquals("Spotify", prefs.getLeftTapAppLabel())
-    }
-
-    @Test fun `migration copies legacy true to new key and removes legacy`() {
-        store[WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR] = true
-        val migrated = WidgetPreferences(fakeSharedPrefs(store))
-        assertTrue(migrated.isLeftTapZoningEnabled())
-        assertFalse(store.containsKey(WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR))
-    }
-
-    @Test fun `migration copies legacy false to new key and removes legacy`() {
-        store[WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR] = false
-        val migrated = WidgetPreferences(fakeSharedPrefs(store))
-        assertFalse(migrated.isLeftTapZoningEnabled())
-        assertFalse(store.containsKey(WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR))
-    }
-
-    @Test fun `migration is no-op when legacy key absent`() {
-        assertFalse(store.containsKey(WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR))
-        val fresh = WidgetPreferences(fakeSharedPrefs(store))
-        assertFalse(fresh.isLeftTapZoningEnabled())
-        assertFalse(store.containsKey(WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR))
-    }
-
-    @Test fun `migration does not overwrite new key when both are present`() {
-        store[WidgetPreferences.KEY_LEFT_TAP_ZONING] = true
-        store[WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR] = false
-        val migrated = WidgetPreferences(fakeSharedPrefs(store))
-        assertTrue(migrated.isLeftTapZoningEnabled())
-        assertFalse(store.containsKey(WidgetPreferences.LEGACY_KEY_LEFT_TAP_NAVIGATOR))
-    }
-
-    // --- LeftTapMode tests ---
-
-    @Test fun `leftTapMode defaults to APP when key is absent`() {
-        assertFalse(store.containsKey(WidgetPreferences.KEY_LEFT_TAP_MODE))
-        assertEquals(LeftTapMode.APP, prefs.getLeftTapMode())
-    }
-
-    @Test fun `setLeftTapMode SPLIT persists`() {
-        prefs.setLeftTapMode(LeftTapMode.SPLIT)
-        assertEquals(LeftTapMode.SPLIT, prefs.getLeftTapMode())
-    }
-
-    @Test fun `setLeftTapMode round-trip SPLIT back to APP`() {
-        prefs.setLeftTapMode(LeftTapMode.SPLIT)
-        prefs.setLeftTapMode(LeftTapMode.APP)
-        assertEquals(LeftTapMode.APP, prefs.getLeftTapMode())
-    }
-
-    @Test fun `getLeftTapMode returns APP when stored value is unrecognised`() {
-        // Simulate a future enum value written by a newer install, then downgraded.
-        store[WidgetPreferences.KEY_LEFT_TAP_MODE] = "UNKNOWN_FUTURE_VALUE"
-        val fresh = WidgetPreferences(fakeSharedPrefs(store))
-        assertEquals(LeftTapMode.APP, fresh.getLeftTapMode())
-    }
-
-    // --- hide-in-apps tests ---
-
     @Test fun `hideInApps defaults to empty`() {
         assertTrue(prefs.getHideInApps().isEmpty())
     }
@@ -229,32 +126,54 @@ class WidgetPreferencesTest {
         assertFalse(prefs.getHideInApps() === store[WidgetPreferences.KEY_HIDE_IN_APPS])
     }
 
-    @Test fun `button icon defaults to null`() {
-        assertNull(prefs.buttonIconId(1))
+    // --- one-time cleanup of the removed left-tap and button-panel settings (6.9) ---
+
+    private val removedKeys = listOf(
+        "widget_left_tap_navigator",
+        "widget_left_tap_zoning",
+        "widget_left_tap_app_pkg",
+        "widget_left_tap_app_label",
+        "widget_left_tap_mode",
+        "widget_buttons_enabled",
+        "widget_button_icon_1",
+        "widget_button_icon_2",
+        "widget_button_icon_3",
+        "widget_button_icon_4",
+    )
+
+    @Test fun `opening the preferences deletes every removed widget setting`() {
+        val backing = mutableMapOf<String, Any?>(
+            "widget_left_tap_navigator" to true,
+            "widget_left_tap_zoning" to true,
+            "widget_left_tap_app_pkg" to "ru.yandex.yandexnavi",
+            "widget_left_tap_app_label" to "Nawigator Yandex",
+            "widget_left_tap_mode" to "SPLIT",
+            "widget_buttons_enabled" to true,
+            "widget_button_icon_1" to "window",
+            "widget_button_icon_2" to "ac",
+            "widget_button_icon_3" to "seat",
+            "widget_button_icon_4" to "star",
+        )
+        WidgetPreferences(fakeSharedPrefs(backing))
+        removedKeys.forEach { assertFalse("$it must be gone", backing.containsKey(it)) }
     }
 
-    @Test fun `setButtonIconId stores per button`() {
-        prefs.setButtonIconId(1, "window")
-        prefs.setButtonIconId(3, "trunk")
-        assertEquals("window", prefs.buttonIconId(1))
-        assertNull(prefs.buttonIconId(2))
-        assertEquals("trunk", prefs.buttonIconId(3))
+    @Test fun `the cleanup keeps the settings that still exist`() {
+        val backing = mutableMapOf<String, Any?>(
+            "floating_widget_enabled" to true,
+            "widget_x" to 120,
+            "widget_scale" to 1.4f,
+            "widget_home_only" to true,
+            "widget_buttons_enabled" to true,
+        )
+        val kept = WidgetPreferences(fakeSharedPrefs(backing))
+        assertTrue(kept.isEnabled())
+        assertEquals(120, kept.getX())
+        assertEquals(1.4f, kept.getScale(), 0.0001f)
+        assertTrue(kept.isHomeOnly())
+        assertFalse(backing.containsKey("widget_buttons_enabled"))
     }
 
-    @Test fun `setButtonIconId null clears the stored icon`() {
-        prefs.setButtonIconId(2, "ac")
-        prefs.setButtonIconId(2, null)
-        assertNull(prefs.buttonIconId(2))
-        assertFalse(store.containsKey(WidgetPreferences.buttonIconKey(2)))
-    }
-
-    @Test fun `setButtonIconId overwrites the previous choice`() {
-        prefs.setButtonIconId(4, "lock")
-        prefs.setButtonIconId(4, "unlock")
-        assertEquals("unlock", prefs.buttonIconId(4))
-    }
-
-    // --- Minimal fake of SharedPreferences used by WidgetPreferences ---
     private fun fakeSharedPrefs(backing: MutableMap<String, Any?>): SharedPreferences {
         return object : SharedPreferences {
             override fun getAll(): MutableMap<String, *> = backing.toMutableMap()

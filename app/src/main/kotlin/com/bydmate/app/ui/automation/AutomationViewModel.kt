@@ -1907,24 +1907,7 @@ internal fun <T> List<T>.moveItem(index: Int, up: Boolean): List<T> {
 }
 
 /**
- * Builds the "button press N" trigger (widget button N). displayName carries a
- * stable internal label used only for logs/snapshot; the UI renders the
- * localized "Przycisk N" label via stringResource. value holds the button id as a
- * string, matching how every other TriggerDef stores its value. The remaining
- * fields are neutral placeholders so the trigger round-trips through
- * TriggerDef.toJson/fromJson with no schema change.
- */
-fun newButtonPressTrigger(buttonId: Int): TriggerDef = TriggerDef(
-    param = "button",
-    chineseName = "",
-    operator = "==",
-    value = buttonId.toString(),
-    displayName = "Przycisk $buttonId",
-    kind = "button_press",
-)
-
-/**
- * Builds the "steering-wheel key" trigger. Shaped like [newButtonPressTrigger]: value holds the
+ * Builds the "steering-wheel key" trigger. Value holds the
  * Android keycode as a string, displayName is the internal log label (the UI renders the localized
  * button name). keyCode 0 means "not assigned yet" — the engine's keycode cache skips it, so a
  * freshly added trigger claims no key until the user learns one.

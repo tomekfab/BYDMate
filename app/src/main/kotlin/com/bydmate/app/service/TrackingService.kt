@@ -519,37 +519,13 @@ class TrackingService : Service(), LocationListener {
         private val _foregroundPackage = MutableStateFlow<String?>(null)
         val foregroundPackage: StateFlow<String?> = _foregroundPackage
 
-        // Live reference to the running service so the floating widget can reach
-        // the singleton AutomationEngine without binding. Mirrors how widget data
-        // flows out through this companion. Set in onCreate, cleared in onDestroy.
+        // Live reference to the running service so the steering-key filter can reach
+        // the singleton AutomationEngine without binding. Set in onCreate, cleared in onDestroy.
         @Volatile private var instance: TrackingService? = null
 
         /**
-         * Widget → engine bridge. Runs button N's rules through the live engine on
-         * the service scope and reports the matched-rule count (0 ⇒ caller shows the
-         * "no rules for button N" toast). No running service ⇒ onResult(0), fail-soft.
-         * onResult may be invoked off the main thread; callers marshal UI work.
-         */
-        fun fireAutomationButton(buttonId: Int, onResult: (matched: Int) -> Unit) {
-            val svc = instance
-            if (svc == null) {
-                onResult(0)
-                return
-            }
-            svc.serviceScope.launch {
-                val matched = try {
-                    svc.automationEngine.onButtonPress(buttonId)
-                } catch (e: Exception) {
-                    Log.w(TAG, "fireAutomationButton failed: ${e.message}")
-                    0
-                }
-                onResult(matched)
-            }
-        }
-
-        /**
          * A11y key filter → engine bridge for a steering-wheel key bound to a rule.
-         * Same shape as [fireAutomationButton]; matched count is diagnostics only
+         * Matched count is diagnostics only
          * (the key was already consumed by the time the rules run).
          */
         fun fireSteeringKey(keyCode: Int, cause: Long, onResult: (matched: Int) -> Unit) {

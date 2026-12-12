@@ -85,8 +85,10 @@ class AutomationEngineAuditTest {
     private fun param(param: String, op: String, value: String) =
         TriggerDef(param = param, chineseName = "", operator = op, value = value, displayName = param)
 
+    // A manual trigger: the steering-wheel key path runs rules the way the removed widget button did.
     private fun button(n: Int) = TriggerDef(
-        param = "button_press", chineseName = "", operator = "==", value = "$n", displayName = "b", kind = "button_press",
+        param = AutomationEngine.TRIGGER_PARAM_STEERING_KEY, chineseName = "", operator = "==", value = "$n",
+        displayName = "b", kind = AutomationEngine.TRIGGER_KIND_STEERING_KEY,
     )
 
     private fun oneShot(value: String) = TriggerDef(
@@ -121,7 +123,7 @@ class AutomationEngineAuditTest {
         val snapshots = ArrayDeque(listOf(diParsData(speed = 0), diParsData(speed = 130)))
         engine.liveData = { snapshots.removeFirst() }
 
-        engine.onButtonPress(1)
+        engine.onSteeringKey(1)
 
         coVerify { dispatcher.dispatch(match { it.command == "主驾打开0" }, match<DiParsData> { it.speed == 0 }) }
         coVerify { dispatcher.dispatch(match { it.command == "主驾打开100" }, match<DiParsData> { it.speed == 130 }) }
@@ -144,7 +146,7 @@ class AutomationEngineAuditTest {
         val entry = slot<RuleLogEntity>()
         coEvery { ruleLogDao.insert(capture(entry)) } returns 1L
 
-        engine.onButtonPress(1)
+        engine.onSteeringKey(1)
 
         coVerify(exactly = 0) { vehicleApi.dispatch("主驾打开100") }
         coVerify(exactly = 1) { vehicleApi.dispatch("主驾打开0") }
@@ -189,12 +191,12 @@ class AutomationEngineAuditTest {
 
     // --- Item 6: park-only on a manual run ---
 
-    @Test fun `a park-only rule refused on a button press goes to the journal`() = runBlocking {
+    @Test fun `a park-only rule refused on a manual trigger goes to the journal`() = runBlocking {
         rules = listOf(rule(1, listOf(button(1)), requirePark = true))
         val entry = slot<RuleLogEntity>()
         coEvery { ruleLogDao.insert(capture(entry)) } returns 1L
 
-        assertEquals(1, engine.onButtonPress(1))
+        assertEquals(1, engine.onSteeringKey(1))
 
         coVerify(exactly = 0) { dispatcher.dispatch(any(), any()) }
         assertEquals("Nie wykonano: reguła tylko na postoju, a bieg to nie P", reasonOf(entry.captured))
@@ -219,7 +221,7 @@ class AutomationEngineAuditTest {
         val entries = mutableListOf<RuleLogEntity>()
         coEvery { ruleLogDao.insert(capture(entries)) } returns 1L
 
-        engine.onButtonPress(1)
+        engine.onSteeringKey(1)
         onCancel.captured.invoke()
         coVerify(timeout = 2_000) { ruleLogDao.insert(any()) }
         (onCancel.captured as CancelOrTimeout).onTimeout()
@@ -343,7 +345,7 @@ class AutomationEngineAuditTest {
             ActionDef(command = "123456", displayName = "Zadzwoń: 123456", kind = "call"),
         )).copy(confirmBeforeExecute = true))
 
-        engine.onButtonPress(1)
+        engine.onSteeringKey(1)
 
         val line = engineLines().first { it.startsWith("Confirm requested") }
         assertEquals("Confirm requested: 'r1' → call", line)
@@ -357,7 +359,7 @@ class AutomationEngineAuditTest {
             ActionDef(command = "", displayName = "Do domu", kind = "navigate"),
         )).copy(confirmBeforeExecute = true))
 
-        engine.onButtonPress(1)
+        engine.onSteeringKey(1)
 
         val line = engineLines().first { it.startsWith("Confirm requested") }
         assertEquals("Confirm requested: 'r1' → param 主驾通风1档, navigate", line)

@@ -2,35 +2,26 @@ package com.bydmate.app.ui.automation
 
 import com.bydmate.app.data.local.entity.TriggerDef
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
-import org.json.JSONObject
 
+/**
+ * The widget button trigger was removed in 6.9. Rules saved before still carry it; they must
+ * keep loading so the user sees them in Automate (they never fire).
+ */
 class ButtonPressTriggerTest {
 
-    @Test fun `factory builds button_press TriggerDef with neutral placeholders`() {
-        val t = newButtonPressTrigger(3)
-        assertEquals("button_press", t.kind)
-        assertEquals("3", t.value)
-        assertEquals("button", t.param)
-        assertEquals("==", t.operator)
-        assertEquals("", t.chineseName)
-        assertEquals("Przycisk 3", t.displayName)
-        assertNull(t.placeId)
-        assertNull(t.placeName)
+    private fun oldTrigger(button: Int) = TriggerDef(
+        param = "button", chineseName = "", operator = "==", value = button.toString(),
+        displayName = "Przycisk $button", kind = "button_press",
+    )
+
+    @Test fun `an old button_press trigger survives toJson then fromJson`() {
+        val original = oldTrigger(2)
+        assertEquals(original, TriggerDef.fromJson(original.toJson()))
     }
 
-    @Test fun `button_press survives toJson then fromJson round-trip`() {
-        val original = newButtonPressTrigger(2)
-        val json: JSONObject = original.toJson()
-        val restored = TriggerDef.fromJson(json)
-        assertEquals(original, restored)
-    }
-
-    @Test fun `button_press survives list round-trip via column JSON`() {
-        val list = listOf(newButtonPressTrigger(1), newButtonPressTrigger(4))
-        val columnJson = TriggerDef.listToJson(list)
-        val restored = TriggerDef.listFromJson(columnJson)
-        assertEquals(list, restored)
+    @Test fun `an old button_press trigger survives the rule column JSON`() {
+        val list = listOf(oldTrigger(1), oldTrigger(4))
+        assertEquals(list, TriggerDef.listFromJson(TriggerDef.listToJson(list)))
     }
 }

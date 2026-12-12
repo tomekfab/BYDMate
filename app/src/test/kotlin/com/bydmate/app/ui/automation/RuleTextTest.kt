@@ -3,6 +3,7 @@ package com.bydmate.app.ui.automation
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.bydmate.app.data.automation.ActionDispatcher
+import com.bydmate.app.data.automation.AutomationEngine
 import com.bydmate.app.data.automation.OneShotTrigger
 import com.bydmate.app.data.automation.RuleJournal
 import com.bydmate.app.data.automation.ScheduleSpec
@@ -103,7 +104,8 @@ class RuleTextTest {
     }
 
     @Test fun `button, steering key and voice`() {
-        assertEquals("Przycisk 1 na widżecie", phrase(listOf(newButtonPressTrigger(1))))
+        // An old widget button rule (removed in 6.9) still reads as before.
+        assertEquals("Przycisk 1 na widżecie", phrase(listOf(oldWidgetButton(1))))
         assertEquals("Przycisk kierownicy nieprzypisany", phrase(listOf(newSteeringKeyTrigger(0))))
         assertTrue(phrase(listOf(newSteeringKeyTrigger(383))).startsWith("Przycisk kierownicy „"))
         assertEquals("Głosem „otwórz bagażnik”", phrase(listOf(TriggerDef("Voice", "", "==", "otwórz bagażnik", "", kind = "voice"))))
@@ -378,8 +380,12 @@ class RuleTextTest {
     }
 
     @Test fun `event trigger with other conditions`() {
-        assertNull(eventTriggerWithOthers(listOf(newButtonPressTrigger(1))))
-        assertEquals("button_press", eventTriggerWithOthers(listOf(newButtonPressTrigger(1), param("Speed", "<", "5"))))
+        assertNull(eventTriggerWithOthers(listOf(newSteeringKeyTrigger(305))))
+        assertEquals(
+            AutomationEngine.TRIGGER_KIND_STEERING_KEY,
+            eventTriggerWithOthers(listOf(newSteeringKeyTrigger(305), param("Speed", "<", "5"))),
+        )
+        assertEquals("button_press", eventTriggerWithOthers(listOf(oldWidgetButton(1), param("Speed", "<", "5"))))
         assertNull(eventTriggerWithOthers(listOf(param("Gear", "==", "1"), param("Speed", "<", "5"))))
     }
 
@@ -392,4 +398,7 @@ class RuleTextTest {
         assertEquals(">" to "", withParam(t, speed, ctx).let { it.operator to it.value })
         assertEquals(OPERATORS, operatorsFor(speed))
     }
+
+    private fun oldWidgetButton(button: Int) =
+        TriggerDef("button", "", "==", button.toString(), "Przycisk $button", kind = "button_press")
 }

@@ -75,7 +75,7 @@ The main changes in version 4.0.0.
 | **Split** | Split screen | Two apps at once: BYDMate windows in a 1/3 and 2/3 layout, or the firmware's own split |
 | **Cam** | Blind-spot cameras | The camera of the matching side while the turn signal is on: on the cluster or in a small window on the screen |
 | **Voice** | Voice agent | Polish offline assistant: on-device speech recognition, AI agent (32 tools), neural TTS |
-| **Widget** | Floating widget | 7 fields over other apps: SOC, range, consumption + trend, time, cabin t°, battery t°, 12V; on a hybrid the fuel range and tank level replace consumption |
+| **Widget** | Floating widget | Range and this drive over other apps, plus three buttons: Waze + Pocket Casts, Waze + Spotify, seat + wheel heating |
 | **Auto** | Autostart | WorkManager, starts on boot |
 | **Backup** | Configuration backup | Trips, charges, settings, and keys in one archive in Download, restore by parts, scheduled auto-save with a copy in your Telegram bot |
 | **Share** | Automation sharing | A rule saved to a file without phone numbers, contacts, or your places; import someone else's rule with a preview |
@@ -154,7 +154,7 @@ Examples:
 
 | | Description |
 |---|-------------|
-| **Triggers** | SOC, speed, temperature, turn signal, gear, doors, windows, sunroof, trunks, tire pressure, drive mode, geofence places, time of day, exact time and a time range with weekdays, steering-wheel key, widget tap, voice phrase, service start, internet available, and more. Turn signals, gear, doors, windows, trunks, and blind-spot sensors reach the app the moment they happen, not by polling |
+| **Triggers** | SOC, speed, temperature, turn signal, gear, doors, windows, sunroof, trunks, tire pressure, drive mode, geofence places, time of day, exact time and a time range with weekdays, steering-wheel key, voice phrase, service start, internet available, and more. Turn signals, gear, doors, windows, trunks, and blind-spot sensors reach the app the moment they happen, not by polling |
 | **Commands** | Windows (including individual driver and passenger), climate, lights, locks, sunroof, mirrors, all directly through the car's system interface. Steering wheel heating on cars that have it |
 | **17 action kinds** | Vehicle command, notification, app launch, phone call, route in Yandex Navigator, open URL, Yandex Music, play a YouTube video, pause, media volume, sentry mode, Wi-Fi hotspot, speak text, agent query, BYDMate home screen, projection to cluster, split screen (start, close, toggle). Vehicle commands, sentry mode, and projection to cluster also have a "Toggle" option |
 | **Edge trigger** | Fires only on a false→true transition (not every 3 seconds) |
@@ -344,7 +344,7 @@ Polish is the supported voice language. The app interface language is separate. 
 3. Activate Polish after the assets are ready.
 4. For online assistant requests, enter your OpenClaw endpoint, pair the app, and use the connection test. Keep the assistant disabled until you choose to enable it.
 5. Grant microphone permission and enable voice commands when you are ready to test. Assign a steering-wheel button if your car requires it.
-6. Press the voice button and try a Polish command such as "Ile mam energii?". The floating widget shows listening, recognition and command status.
+6. Press the voice button and try a Polish command such as "Ile mam energii?". The voice panel shows listening, recognition and command status.
 7. Spoken replies are optional and off by default. Enable the spoken-reply setting to use Gosia; otherwise replies stay as text.
 
 <img src="docs/screenshots/settings-voice.jpg" alt="Settings → Voice agent: agent, name, personality, voice" width="800">
@@ -503,31 +503,24 @@ Online conversation history and memory follow your OpenClaw server's configurati
 
 ## Floating Widget
 
-A compact 260×108 dp overlay over other apps, visible on the map, in media, and inside BYD apps.
+A 316×155 dp overlay over other apps, visible on the map, in media, and inside BYD apps. The range is on the left; three buttons are on the right.
 
 <img src="docs/screenshots/widget-infographic.jpg" alt="Widget legend: what is shown where" width="900">
 
 ### What Is Shown
 
-Seven fields across 3 rows. Colors: icons gray, values white. The frame and SOC% glow with the status color (whichever of SOC or 12V is worse).
+- **Range** in large type. On a hybrid it is the real range, with its battery and petrol parts under it. On an electric car it is the estimated range, with the battery percent under it.
+- **This drive**: distance, and the petrol (hybrid) or energy (electric car) used so far. It shows only while you drive.
+- **Warnings**: when the 12 V battery is low, its voltage replaces the drive line and the frame turns amber (below 12.5 V) or red (below 12.0 V). On an electric car a low battery also colours the frame (below 30%, red below 15%).
 
-**Top row** (small, 13sp):
-- ⏱ **Current trip duration**: `N min` or `X h Y min` (e.g. `47 min`, `1 h 12 min`). Start is ignition on, end is ignition off. Standstills with the car running (parked with the AC on, a passenger stepping out for water, a red light) belong to the trip: as long as the electrical system is alive, the counter does not reset
-- 🚗 **Cabin temperature**: °C
+### Buttons
 
-**Center row** (large, key values):
-- **SOC %** (18sp bold, colored): traction battery charge. Green above 50%, yellow 20-50%, red below 20%
-- **~N km** (28sp white): estimated range, `SOC × battery capacity ÷ baseline consumption × 100`. The tilde marks it as an estimate, not the onboard computer's reading. More on how baseline consumption is figured is below, in "Range"
-- **On a hybrid**: `~N km` is the car's own battery range, not our calculation; the fuel range from the car stands instead of consumption, and the tank level is shown in the top row.
-- **X.X ↓** (18sp, colored by trend): **current trip consumption**, kWh/100km, with a trend arrow (see below)
+- **Pocket Casts** and **Spotify**: open that app next to Waze, in the split set under Settings → Split screen. Every tap opens the pair; it never closes the split. A button shows "Opening…" while the split starts, and "Not installed" (dimmed, does nothing) when Waze or the app is missing.
+- **Seat + wheel**: turns on driver seat heating at level 1 and steering wheel heating. While either is on, the button is green and says "Heat on"; a tap then turns both off.
 
-**Bottom row** (small, 13sp):
-- 🔋 **Battery temperature**: °C
-- ⚡ **12V**: onboard network voltage, V. Normal 12.5-14.7 V, below 12.0 V is yellow, below 11.7 V is red
+### Consumption and the Trend Arrow
 
-### Consumption and the Trend Arrow (Right Block)
-
-The number on the right is the current trip's consumption in kWh/100km. It is the energy spent since ignition on, divided by the kilometers covered since the same moment. As you drive, the figure converges to what will end up recorded in the trip history: whatever the widget shows the moment you stop is what lands in the trip card.
+The current trip's consumption in kWh/100km is the energy spent since ignition on, divided by the kilometers covered since the same moment. As you drive, the figure converges to what will end up recorded in the trip history: whatever the widget shows the moment you stop is what lands in the trip card.
 
 **For the first 2 kilometers** the widget blends smoothly from the previous trip's average consumption to the current one: up to 300 m it shows the previous value, from 300 m to 2 km it mixes in the current value linearly, after 2 km it shows only the current value. This avoids scary 50-60 kWh/100km numbers from a cold start and acceleration: while the trip is still short, the already-settled average from the previous trip is used as the base, and only once the distance becomes representative does the figure switch to the trip's own consumption.
 
@@ -549,7 +542,8 @@ The arrow does not jump around at every red light, there is some inertia built i
 
 ### Controls
 
-- **Regular tap**: open BYDMate
+- **Tap the range**: open BYDMate
+- **Tap a button**: see Buttons above
 - **Long tap (1.5 sec)**: hide until BYDMate opens next
 - **Drag to the trash**: turn off completely
 - Enable, transparency, and position reset: in **Settings → Widget**
@@ -584,10 +578,10 @@ On firmware with the new UI7 interface the mechanism choice does not appear: the
 
 Four ways. The "?" badge next to the section header in Settings reminds you of them right in the car.
 
-- **From the widget** (the most convenient). In Settings, "Widget tap" section, turn on "Tap zoning", and set "Left tap action" to "Launch split screen". A tap on the left third of the widget now opens the split, tapping again closes it.
+- **From the widget** (the most convenient). The Pocket Casts and Spotify buttons open that app next to Waze.
 - **From automations.** Rules have three actions: "Split Screen", "Close Split Screen", and "Toggle Split Screen". You can, for example, turn on the split whenever navigation starts.
 - **By voice.** Tell the agent "włącz podzielony ekran" (turn on split screen).
-- **From the home-screen icon.** BYDMate adds a second icon, "Waze + Pocket Casts". A tap opens Waze and Pocket Casts in the split chosen above and saves them as the last pair, so the widget tap opens them too. Every tap opens the pair; it never closes the split.
+- **From the home-screen icon.** BYDMate adds a second icon, "Waze + Pocket Casts". A tap opens Waze and Pocket Casts in the split chosen above and saves them as the last pair. Every tap opens the pair; it never closes the split.
 
 To open a pair when the car starts, make a rule with the trigger "BYDMate startup" and the action "Split Screen".
 
@@ -601,7 +595,7 @@ While the split is active, a small pill sits at the bottom of the screen. Tappin
 
 ### How It Fits With the Rest
 
-- If something fullscreen opens on top (reverse gear, cameras, video), the split closes by itself. Bring it back the usual way: a widget tap or by voice.
+- If something fullscreen opens on top (reverse gear, cameras, video), the split closes by itself. Bring it back the usual way: a widget button or by voice.
 - The Back button from BYDMate returns you to the split.
 - If you start DiLink's own split screen, ours closes cleanly: two splits do not run at once.
 

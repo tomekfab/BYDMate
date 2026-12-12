@@ -780,7 +780,7 @@ class AgentTools @Inject constructor(
                     "więcej działań. Wyzwalacze: dokładny czas i harmonogram (kind=time_range, value=\"HH:MM-HH:MM\", " +
                     "identyczny początek i koniec = uruchom dokładnie o tej porze, weekdays = dni tygodnia; przykład: " +
                     "\"każdy roboczy dzień w 8:00\" -> value=\"08:00-08:00\", weekdays=[1,2,3,4,5]), " +
-                    "fraza głosowa (kind=voice, pole phrase), przycisk widżetu (kind=button_press, pole button), " +
+                    "fraza głosowa (kind=voice, pole phrase), " +
                     "parametr samochodu (kind=param), wjazd/wyjazd z miejsca, pora dnia (kind=time_of_day).",
                 JSONObject()
                     .put("name", JSONObject().put("type", "string")
@@ -794,7 +794,7 @@ class AgentTools @Inject constructor(
                                 .put("enum", JSONArray(listOf(
                                     "param", "place_enter", "place_exit", "time_of_day",
                                     "time_range", "service_start", "network_available",
-                                    "voice", "button_press")))
+                                    "voice")))
                                 .put("description", "Typ wyzwalacza"))
                             .put("param", JSONObject()
                                 .put("type", "string")
@@ -823,8 +823,6 @@ class AgentTools @Inject constructor(
                                 .put("description", "Tylko dla kind=place_enter/place_exit: nazwa zapisanego miejsca"))
                             .put("phrase", JSONObject().put("type", "string")
                                 .put("description", "Tylko dla kind=voice: fraza uruchamiająca regułę"))
-                            .put("button", JSONObject().put("type", "integer")
-                                .put("description", "Tylko dla kind=button_press: numer przycisku widżetu, 1-4"))
                             .put("weekdays", JSONObject().put("type", "array")
                                 .put("items", JSONObject().put("type", "integer"))
                                 .put("description", "Tylko dla kind=time_range: dni tygodnia, 1=poniedziałek .. 7=niedziela. Brak = każdy dzień")))
@@ -2763,16 +2761,6 @@ class AgentTools @Inject constructor(
                 Built.Value(TriggerDef(
                     param = "Voice", chineseName = "语音", operator = "==",
                     value = phrase, displayName = phrase, kind = "voice",
-                ))
-            }
-            // Mirrors newButtonPressTrigger in AutomationViewModel.kt: value is button number
-            // as string; displayName is "Przycisk N".
-            "button_press" -> {
-                val button = t.optInt("button", -1)
-                if (button !in 1..4) return Built.Error("numer przycisku widżetu musi być od 1 do 4 (pole button)")
-                Built.Value(TriggerDef(
-                    param = "button", chineseName = "", operator = "==",
-                    value = button.toString(), displayName = "Przycisk $button", kind = "button_press",
                 ))
             }
             else -> Built.Error("niedozwolony typ wyzwalacza: $kind")

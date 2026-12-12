@@ -2,49 +2,47 @@ package com.bydmate.app.ui.widget
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import com.bydmate.app.voice.VoiceStage
-import com.bydmate.app.voice.VoiceStatus
 import kotlin.math.pow
 
 /**
- * Visual tokens for the floating widget, matched to the car UI: warm dark surface, soft neutral
- * border, amber/coral only for real warnings. The fixed footprint is load-bearing: WidgetController
- * sizes the window, the drag clamp and the expanded-button window from [WIDTH_DP] x [HEIGHT_DP].
+ * Visual tokens for the floating widget (layout A, 6.9): dark neutral surface, info on the left,
+ * three buttons stacked on the right. The fixed footprint is load-bearing: WidgetController sizes
+ * the window and the drag clamp from [WIDTH_DP] x [HEIGHT_DP], and [WidgetGestureLogic.hitTest]
+ * maps taps to the buttons from the same constants.
  *
  * The surface is [SURFACE_ALPHA] opaque, so text contrast is checked against the worst backdrops
  * (pure white and pure black) through [surfaceOver] — see WidgetStyleTest.
  */
 internal object WidgetStyle {
-    const val WIDTH_DP = 260
-    const val HEIGHT_DP = 108
+    const val WIDTH_DP = 316
+    const val HEIGHT_DP = 155
     const val CORNER_DP = 16
     const val SURFACE_ALPHA = 0.92f
 
-    val surface = Color(0xFF2B2A28)
-    val border = Color(0x26FFFFFF)
-    val divider = Color(0x1AFFFFFF)
-    val textPrimary = Color(0xFFF4F1EC)
-    val textSecondary = Color(0xFFB9B4AC)
-    val warn = Color(0xFFF2B53F)
+    /** Outer padding on the top, right and bottom; the info side has [PADDING_START_DP]. */
+    const val PADDING_DP = 8
+    const val PADDING_START_DP = 16
+    /** Space between the info area and the button column. */
+    const val INFO_GAP_DP = 11
+    const val BUTTON_WIDTH_DP = 100
+    const val BUTTON_HEIGHT_DP = 43
+    const val BUTTON_GAP_DP = 5
+    const val BUTTON_CORNER_DP = 11
+    const val TILE_DP = 19
+
+    val surface = Color(0xFF202226)
+    val border = Color(0xFF34373D)
+    val button = Color(0xFF292C31)
+    val buttonBorder = Color(0xFF3A3D43)
+    val buttonActive = Color(0xFF2A3531)
+    val tile = Color(0xFF3A3D43)
+    val textPrimary = Color(0xFFF1F2F4)
+    val textSecondary = Color(0xFFBDC1C7)
+    val textMuted = Color(0xFFA4A8AE)
+    val battery = Color(0xFF82C8AA)
+    val petrol = Color(0xFFFB923C)
+    val warn = Color(0xFFFBBF24)
     val critical = Color(0xFFFF8A80)
-}
-
-/** What the widget body shows: vehicle data, vehicle data with the listening snake, or the voice status panel. */
-internal enum class WidgetPanelMode { DATA, DATA_LISTENING, VOICE }
-
-/**
- * VOICE for every busy and terminal stage, so vehicle data is hidden while a command is in flight
- * and for the terminal dwell. DATA_LISTENING while the session listens (snake border), else DATA.
- */
-internal fun widgetPanelMode(listening: Boolean, voice: VoiceStatus): WidgetPanelMode = when {
-    voice.stage == VoiceStage.PREPARING ||
-        voice.stage == VoiceStage.PROCESSING ||
-        voice.stage == VoiceStage.RUNNING_COMMAND ||
-        voice.stage == VoiceStage.WAITING_ASSISTANT ||
-        voice.stage.isTerminal -> WidgetPanelMode.VOICE
-    voice.stage == VoiceStage.LISTENING ||
-        (voice.stage == VoiceStage.IDLE && listening) -> WidgetPanelMode.DATA_LISTENING
-    else -> WidgetPanelMode.DATA
 }
 
 /** Neutral for OK and NO_DATA; amber or coral only for a real warning. Never green. */

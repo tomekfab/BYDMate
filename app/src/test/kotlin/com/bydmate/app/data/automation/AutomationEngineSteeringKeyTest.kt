@@ -8,7 +8,6 @@ import com.bydmate.app.data.local.entity.ActionDef
 import com.bydmate.app.data.local.entity.RuleEntity
 import com.bydmate.app.data.local.entity.TriggerDef
 import com.bydmate.app.data.repository.PlaceRepository
-import com.bydmate.app.ui.automation.newButtonPressTrigger
 import com.bydmate.app.ui.automation.newSteeringKeyTrigger
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -28,6 +27,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AutomationEngineSteeringKeyTest {
+
+    /** The widget button trigger removed in 6.9, as old saved rules still carry it. */
+    private fun oldWidgetButtonTrigger(button: Int) = TriggerDef(
+        param = "button", chineseName = "", operator = "==", value = button.toString(),
+        displayName = "Przycisk $button", kind = "button_press",
+    )
 
     private fun steeringKeyTrigger(keyCode: Int) = TriggerDef(
         param = AutomationEngine.TRIGGER_PARAM_STEERING_KEY,
@@ -90,15 +95,9 @@ class AutomationEngineSteeringKeyTest {
         coVerify(exactly = 0) { dispatcher.dispatch(any(), any()) }
     }
 
-    @Test fun `a button_press rule is not fired by a steering key with the same number`() = runBlocking {
-        val (engine, _, dispatcher) = setup(listOf(rule(1, newButtonPressTrigger(2))))
+    @Test fun `an old widget button rule is not fired by a steering key with the same number`() = runBlocking {
+        val (engine, _, dispatcher) = setup(listOf(rule(1, oldWidgetButtonTrigger(2))))
         assertEquals(0, engine.onSteeringKey(2))
-        coVerify(exactly = 0) { dispatcher.dispatch(any(), any()) }
-    }
-
-    @Test fun `a steering key rule is not fired by a widget button with the same number`() = runBlocking {
-        val (engine, _, dispatcher) = setup(listOf(rule(1, steeringKeyTrigger(2))))
-        assertEquals(0, engine.onButtonPress(2))
         coVerify(exactly = 0) { dispatcher.dispatch(any(), any()) }
     }
 
@@ -107,7 +106,7 @@ class AutomationEngineSteeringKeyTest {
             listOf(
                 rule(1, steeringKeyTrigger(305)),
                 rule(2, steeringKeyTrigger(306), enabled = false),
-                rule(3, newButtonPressTrigger(1)),
+                rule(3, oldWidgetButtonTrigger(1)),
             )
         )
         assertEquals(setOf(305), awaitKeyCodes(engine, setOf(305)))

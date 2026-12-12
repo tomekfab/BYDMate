@@ -1,44 +1,51 @@
 package com.bydmate.app.ui.widget
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/** Layout A hit-testing, in dp of a 316 x 155 widget drawn at 1:1 and at other sizes. */
 class WidgetGestureLogicTest {
 
-    // --- isLeftZone ---
+    private fun hit(xDp: Float, yDp: Float, scale: Float = 1f) = WidgetGestureLogic.hitTest(
+        x = xDp * scale,
+        y = yDp * scale,
+        viewWidth = (WidgetStyle.WIDTH_DP * scale).toInt(),
+        viewHeight = (WidgetStyle.HEIGHT_DP * scale).toInt(),
+    )
 
-    @Test fun `touch left of the one-third boundary is left zone`() {
-        assertTrue(WidgetGestureLogic.isLeftZone(eventX = 50f, viewWidth = 300, fraction = 1f / 3f))
+    @Test fun `a tap on the range opens BYDMate`() {
+        assertEquals(WidgetTarget.OPEN_APP, hit(60f, 80f))
     }
 
-    @Test fun `touch past the one-third boundary is not left zone`() {
-        assertFalse(WidgetGestureLogic.isLeftZone(eventX = 150f, viewWidth = 300, fraction = 1f / 3f))
+    @Test fun `the centre of each button hits that button`() {
+        assertEquals(WidgetTarget.SPLIT_POCKET_CASTS, hit(258f, 29.5f))
+        assertEquals(WidgetTarget.SPLIT_SPOTIFY, hit(258f, 77.5f))
+        assertEquals(WidgetTarget.HEAT, hit(258f, 125.5f))
     }
 
-    @Test fun `exactly at boundary is not left zone (strict less-than)`() {
-        assertFalse(WidgetGestureLogic.isLeftZone(eventX = 100f, viewWidth = 300, fraction = 1f / 3f))
+    @Test fun `the gap between two buttons goes to the nearer one`() {
+        assertEquals(WidgetTarget.SPLIT_POCKET_CASTS, hit(258f, 52f))
+        assertEquals(WidgetTarget.SPLIT_SPOTIFY, hit(258f, 54f))
     }
 
-    @Test fun `unmeasured view width is never left zone`() {
-        assertFalse(WidgetGestureLogic.isLeftZone(eventX = 0f, viewWidth = 0, fraction = 1f / 3f))
+    @Test fun `the outer padding around the buttons still hits them`() {
+        assertEquals(WidgetTarget.SPLIT_POCKET_CASTS, hit(312f, 2f))
+        assertEquals(WidgetTarget.HEAT, hit(312f, 153f))
     }
 
-    // --- isWithinDoubleTapWindow ---
-
-    @Test fun `second tap inside the window is a double tap`() {
-        assertTrue(WidgetGestureLogic.isWithinDoubleTapWindow(prevUpMs = 1000L, nowMs = 1200L, windowMs = 250L))
+    @Test fun `just left of the button column opens BYDMate`() {
+        assertEquals(WidgetTarget.OPEN_APP, hit(200f, 29.5f))
     }
 
-    @Test fun `second tap at exactly the window edge counts (inclusive)`() {
-        assertTrue(WidgetGestureLogic.isWithinDoubleTapWindow(prevUpMs = 1000L, nowMs = 1250L, windowMs = 250L))
+    @Test fun `hit-testing follows the widget size setting`() {
+        assertEquals(WidgetTarget.SPLIT_SPOTIFY, hit(258f, 77.5f, scale = 1.6f))
+        assertEquals(WidgetTarget.OPEN_APP, hit(60f, 77.5f, scale = 0.7f))
     }
 
-    @Test fun `second tap past the window is not a double tap`() {
-        assertFalse(WidgetGestureLogic.isWithinDoubleTapWindow(prevUpMs = 1000L, nowMs = 1400L, windowMs = 250L))
-    }
-
-    @Test fun `no previous tap is not a double tap`() {
-        assertFalse(WidgetGestureLogic.isWithinDoubleTapWindow(prevUpMs = 0L, nowMs = 200L, windowMs = 250L))
+    @Test fun `an unmeasured view opens BYDMate`() {
+        assertEquals(
+            WidgetTarget.OPEN_APP,
+            WidgetGestureLogic.hitTest(x = 10f, y = 10f, viewWidth = 0, viewHeight = 0),
+        )
     }
 }

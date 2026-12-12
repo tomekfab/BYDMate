@@ -12,6 +12,12 @@ class QuickSplitShortcutTest {
         assertEquals("au.com.shiftyjelly.pocketcasts", QuickSplitShortcut.PAIR.narrowPkg)
     }
 
+    @Test fun `the Spotify pair puts Waze in the main pane and Spotify beside it`() {
+        assertEquals("com.waze", QuickSplitShortcut.SPOTIFY_PAIR.widePkg)
+        assertEquals("com.spotify.music", QuickSplitShortcut.SPOTIFY_PAIR.narrowPkg)
+        assertEquals(SplitSide.RIGHT, QuickSplitShortcut.SPOTIFY_PAIR.narrowSide)
+    }
+
     @Test fun `a successful start shows nothing`() {
         assertNull(QuickSplitShortcut.errorMessage(SplitStartResult.OK, false, false))
     }

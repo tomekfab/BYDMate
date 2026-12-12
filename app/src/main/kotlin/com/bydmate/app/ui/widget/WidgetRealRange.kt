@@ -39,6 +39,9 @@ internal data class WidgetRangeLines(
     val petrolLine: String?,
     val lastKnown: Boolean,
     val lastKnownText: String,
+    /** The rounded battery and petrol parts, so the widget can colour them inside [parts]. */
+    val batteryKm: Int? = null,
+    val petrolKm: Int? = null,
 )
 
 internal fun widgetRangeLines(
@@ -61,5 +64,7 @@ internal fun widgetRangeLines(
         petrolLine = petrol?.let { fmt(t.petrol, it) },
         lastKnown = range?.status == RealRangeStatus.LAST_KNOWN,
         lastKnownText = t.lastKnown,
+        batteryKm = battery,
+        petrolKm = petrol,
     )
 }

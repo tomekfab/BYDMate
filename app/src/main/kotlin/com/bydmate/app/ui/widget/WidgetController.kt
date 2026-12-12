@@ -14,12 +14,13 @@ import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.bydmate.app.MainActivity
-import com.bydmate.app.cluster.ClusterEntryPoint
 import com.bydmate.app.data.camera.CameraStateMonitor
 import com.bydmate.app.data.local.LocalePreferences
 import com.bydmate.app.data.vehicle.HelperBootstrap
@@ -29,12 +30,16 @@ import com.bydmate.app.service.TrackingService
 import com.bydmate.app.data.repository.HybridUsageRepository
 import com.bydmate.app.data.repository.UsageLiveBridge
 import com.bydmate.app.domain.usage.RealRange
-import com.bydmate.app.domain.usage.RealRangeCalculator
 import com.bydmate.app.ui.dashboard.HybridPetrolPresentation
 import com.bydmate.app.ui.dashboard.livePetrolPresentation
+import com.bydmate.app.data.automation.ActionDispatcher
+import com.bydmate.app.data.local.entity.ActionDef
+import com.bydmate.app.data.vehicle.HelperClient
+import com.bydmate.app.data.vehicle.WriteAllowlist
+import com.bydmate.app.split.QuickSplitShortcut
 import com.bydmate.app.split.SplitOverlayController
+import com.bydmate.app.split.SplitPair
 import com.bydmate.app.split.SplitSessionManager
-import com.bydmate.app.split.SplitSessionState
 import com.bydmate.app.split.SplitStartResult
 import com.bydmate.app.ui.overlay.OverlayLifecycleOwner
 import com.bydmate.app.ui.overlay.OverlayNotificationManager
@@ -49,17 +54,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import com.bydmate.app.R
-import com.bydmate.app.domain.calculator.ConsumptionAggregator
-import com.bydmate.app.domain.calculator.ConsumptionState
-import com.bydmate.app.domain.calculator.Trend
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.StateFlow
-import com.bydmate.app.voice.VoiceStatus
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -77,29 +78,19 @@ interface SplitWidgetEntryPoint {
     fun vehicleKindMonitor(): VehicleKindMonitor
     fun hybridUsageRepository(): HybridUsageRepository
     fun usageLiveBridge(): UsageLiveBridge
+    fun actionDispatcher(): ActionDispatcher
+    fun helperClient(): HelperClient
 }
 
 /**
- * DM-i hybrid (#184) inputs of the widget: the car type, the two fuel slots and the car's own
- * range on battery, which replaces our SOC-based range on a hybrid.
+ * DM-i hybrid (#184) inputs of the widget: the car type, this drive's petrol and the learned real
+ * range, which leads the widget on a hybrid.
  */
 private data class WidgetHybrid(
     val kind: VehicleKind = VehicleKind.UNKNOWN,
-    val fuelPercent: Int? = null,
-    val fuelRangeKm: Int? = null,
-    val evRangeKm: Int? = null,
     val petrol: HybridPetrolPresentation? = null,
     val realRange: RealRange? = null,
-) {
-    /** A hybrid leads with the learned combined range, rounded to 10 km; its dash stays "~—". */
-    fun rangeKm(estimatedRangeKm: Double?): Double? =
-        if (kind == VehicleKind.HYBRID) {
-            realRange?.combinedKm?.let { RealRangeCalculator.roundCombined(it).toDouble() }
-        } else estimatedRangeKm
-
-    fun withData(data: com.bydmate.app.data.remote.DiParsData?): WidgetHybrid =
-        copy(fuelPercent = data?.fuelPercent, fuelRangeKm = data?.fuelRangeKm, evRangeKm = data?.evRangeKm)
-}
+)
 
 @Suppress("TooGenericExceptionCaught") // A failed widget subscription must leave the overlay usable.
 private suspend fun collectHybridPetrol(
@@ -183,15 +174,10 @@ object WidgetController {
     private const val DRAG_THRESHOLD_DP = 8
     private const val TRASH_RADIUS_DP = 48
     private const val LONG_PRESS_MS = 1500L
-    // Tap on the left third of the widget launches the user-configured app
-    // (default Yandex Navigator) when zoning is enabled in WidgetPreferences;
-    // the right two thirds always open BYDMate. Threshold uses the live view
-    // width, so it stays proportional across the 70-200% widget size range.
-    private const val LEFT_TAP_FRACTION = 1f / 3f
-    private const val DOUBLE_TAP_MS = 250L
-    private const val BUTTON_DP = WidgetButtonLayout.BUTTON_DP
-    private const val GAP_DP = WidgetButtonLayout.GAP_DP
     private const val SUPPRESSED_PREFIX = "suppressed:"
+    /** How often the steering wheel heat state is read while the widget is attached. */
+    private const val HEAT_POLL_MS = 5_000L
+    private const val ICON_PX = 64
 
     @Volatile private var appForegrounded: Boolean = false
     @Volatile private var previewMode: Boolean = false
@@ -226,34 +212,22 @@ object WidgetController {
     // Compose state for the widget data
     private var socState = mutableStateOf<Int?>(null)
     private var rangeState = mutableStateOf<Double?>(null)
-    private var consumptionState = mutableStateOf<Double?>(null)
-    private var trendState = mutableStateOf(Trend.NONE)
-    private var sessionStartedAtState = mutableStateOf<Long?>(null)
     private var tripDistanceKmState = mutableStateOf<Double?>(null)
-    private var insideTempState = mutableStateOf<Int?>(null)
-    private var batTempState = mutableStateOf<Int?>(null)
+    private var tripKwhState = mutableStateOf<Double?>(null)
     private var voltsState = mutableStateOf<Double?>(null)
     private var hybridState = mutableStateOf(WidgetHybrid())
     private var alphaState = mutableStateOf(1.0f)
     private var scaleState = mutableStateOf(1.0f)
     private var trashActive = mutableStateOf(false)
-    // Continuous voice session (Wave B): drives the snake-border listening indication.
-    private var listeningState = mutableStateOf(false)
-    private var voiceStatusState = mutableStateOf(VoiceStatus.IDLE)
+    private var buttonsState = mutableStateOf(WidgetButtonsState())
 
-    internal suspend fun collectVoiceStatus(source: StateFlow<VoiceStatus>, sink: (VoiceStatus) -> Unit): Unit = source.collect(sink)
-    internal fun voiceStatusForTest(): VoiceStatus = voiceStatusState.value
-    internal fun applyVoiceStatusForTest(s: VoiceStatus) { voiceStatusState.value = s }
-
-    // Expandable-buttons state. expandedState drives the button layer's slide
-    // animation; collapsedX/Y remember the window origin so an edge-clamped
-    // expansion can be restored exactly on collapse.
-    private var expandedState = mutableStateOf(false)
-    @Volatile private var collapsedX: Int = 0
-    @Volatile private var collapsedY: Int = 0
-    private var buttonLayerView: ComposeView? = null
-    private var buttonLifecycle: OverlayLifecycleOwner? = null
-    private var rootContainer: android.widget.FrameLayout? = null
+    /**
+     * Split starts and heat taps run here, not in [dataScope]: a detach must not cut a command in
+     * half or leave a button stuck on "Opening…".
+     */
+    private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    @Volatile private var heatToggle: WidgetHeatToggle? = null
+    @Volatile private var heatBusy = false
 
     @Synchronized
     fun attach(context: Context, reason: String = "unspecified") {
@@ -311,9 +285,7 @@ object WidgetController {
         val lifecycleOwner = OverlayLifecycleOwner().also { it.onCreate() }
         widgetLifecycle = lifecycleOwner
 
-        collapsedX = startX
-        collapsedY = startY
-        expandedState.value = false
+        buttonsState.value = loadButtons(appCtx, buttonsState.value.heatOn)
 
         val panelCompose = ComposeView(viewCtx).apply {
             // Dispose on view detach to avoid attach-vs-onDestroy race (see ListeningOverlay).
@@ -324,76 +296,25 @@ object WidgetController {
                 val hybrid = hybridState.value
                 FloatingWidgetView(
                     soc = socState.value,
-                    rangeKm = hybrid.rangeKm(rangeState.value),
-                    consumption = consumptionState.value,
-                    trend = trendState.value,
-                    sessionStartedAt = sessionStartedAtState.value,
+                    rangeKm = rangeState.value,
                     tripDistanceKm = tripDistanceKmState.value,
-                    insideTemp = insideTempState.value,
-                    batTemp = batTempState.value,
+                    tripKwh = tripKwhState.value,
                     voltage12v = voltsState.value,
                     alpha = alphaState.value,
                     scaleFactor = scaleState.value,
-                    listening = listeningState.value,
-                    voice = voiceStatusState.value,
                     kind = hybrid.kind,
-                    fuelPercent = hybrid.fuelPercent,
-                    fuelRangeKm = hybrid.fuelRangeKm,
                     petrol = hybrid.petrol,
                     realRange = hybrid.realRange,
-                    onOpenPetrolDetail = { openBydMate(viewCtx, showPetrol = true) },
+                    buttons = buttonsState.value,
+                    onTap = { target -> onTarget(viewCtx, target) },
                 )
             }
             setOnTouchListener(WidgetTouchListener(viewCtx, prefs, metrics))
         }
         widgetView = panelCompose
 
-        val buttonLifecycleOwner = OverlayLifecycleOwner().also { it.onCreate() }
-        buttonLifecycle = buttonLifecycleOwner
-        val buttonCompose = ComposeView(viewCtx).apply {
-            // Dispose on view detach to avoid attach-vs-onDestroy race (see ListeningOverlay).
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
-            setViewTreeLifecycleOwner(buttonLifecycleOwner)
-            setViewTreeSavedStateRegistryOwner(buttonLifecycleOwner)
-            setContent {
-                WidgetButtonPanel(
-                    expanded = expandedState.value,
-                    scaleFactor = scaleState.value,
-                    onButtonClick = { n -> onWidgetButtonClick(viewCtx, n) },
-                )
-            }
-        }
-        buttonLayerView = buttonCompose
-
-        // Transparent container: button layer fills the window; the panel pins to
-        // the top so the single bottom-row button pocket appears below it on expand.
-        val root = android.widget.FrameLayout(viewCtx)
-        root.addView(
-            buttonCompose,
-            android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        root.addView(
-            panelCompose,
-            android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END,
-            ),
-        )
-        rootContainer = root
-
-        // WindowManager attaches this FrameLayout, so Compose resolves the window
-        // recomposer's lifecycle owner from the root view, not from the child
-        // ComposeViews. Without owners on the root, AbstractComposeView throws
-        // "ViewTreeLifecycleOwner not found" on attach and the overlay crashes.
-        root.setViewTreeLifecycleOwner(lifecycleOwner)
-        root.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
-
         try {
-            windowManager.addView(root, params)
+            windowManager.addView(panelCompose, params)
         } catch (e: Exception) {
             Log.e(TAG, "addView failed: ${e.message}")
             detach("addview_failed")
@@ -403,6 +324,7 @@ object WidgetController {
         Log.i(TAG, "widget: attached ($reason)")
         Trace.event(TraceArea.WIDGET, "attach", "reason" to reason)
         startDataSubscription(appCtx)
+        startHeatPolling(appCtx)
     }
 
     @Synchronized
@@ -460,25 +382,18 @@ object WidgetController {
 
         hideTrashZone()
 
-        widgetView?.let { v -> v.setOnTouchListener(null) }
-        rootContainer?.let { r ->
+        widgetView?.let { v ->
+            v.setOnTouchListener(null)
             try {
-                wm?.removeView(r)
+                wm?.removeView(v)
             } catch (e: Exception) {
-                Log.w(TAG, "removeView root: ${e.message}")
+                Log.w(TAG, "removeView widget: ${e.message}")
             }
         }
         widgetLifecycle?.onDestroy()
-        buttonLifecycle?.onDestroy()
         widgetView = null
-        buttonLayerView = null
-        rootContainer = null
         widgetLifecycle = null
-        buttonLifecycle = null
         widgetParams = null
-        expandedState.value = false
-        listeningState.value = false
-        voiceStatusState.value = VoiceStatus.IDLE
         wm = null
         if (wasAttached) {
             Log.i(TAG, "widget: detached ($reason)")
@@ -508,14 +423,14 @@ object WidgetController {
         ) { reason, reasons ->
             reason ?: reasons.takeIf { it.isNotEmpty() }?.let { SUPPRESSED_PREFIX + it.joinToString(",") }
         }
-        // Stock combine(...) is typed only up to 5 flows — bundle consumption +
+        // Stock combine(...) is typed only up to 5 flows — bundle this drive's energy +
         // alpha + scale + hideOverlay into one UiBundle so we stay under the limit.
         val uiFlow = combine(
-            ConsumptionAggregator.state,
+            TrackingService.tripKwhConsumed,
             prefsAlphaFlow,
             prefsScaleFlow,
             hideFlow,
-        ) { c, a, s, hide -> UiBundle(c, a, s, hide) }
+        ) { kwh, a, s, hide -> UiBundle(kwh, a, s, hide) }
         var lastHideReason: String? = null
         dataJob = scope.launch {
             combine(
@@ -528,9 +443,9 @@ object WidgetController {
                 WidgetSnapshot(
                     data = data,
                     range = range,
-                    sessionStartedAt = sessionStart,
-                    tripDistanceKm = tripDist,
-                    consumption = bundled.consumption,
+                    // The drive line shows only during a drive.
+                    tripDistanceKm = tripDist.takeIf { sessionStart != null },
+                    tripKwh = bundled.tripKwh,
                     alpha = bundled.alpha,
                     scale = bundled.scale,
                     hideOverlay = bundled.hideOverlay,
@@ -538,15 +453,11 @@ object WidgetController {
             }.collect { snap ->
                 socState.value = snap.data?.soc
                 rangeState.value = snap.range
-                insideTempState.value = snap.data?.insideTemp
-                batTempState.value = snap.data?.avgBatTemp
                 voltsState.value = snap.data?.voltage12v
-                hybridState.value = hybridState.value.withData(snap.data)
-                sessionStartedAtState.value = snap.sessionStartedAt
                 tripDistanceKmState.value = snap.tripDistanceKm
-                consumptionState.value = snap.consumption.displayValue
-                trendState.value = snap.consumption.trend
+                tripKwhState.value = snap.tripKwh
                 alphaState.value = snap.alpha
+                updateHeatHighlight()
 
                 if (scaleState.value != snap.scale) {
                     scaleState.value = snap.scale
@@ -562,10 +473,7 @@ object WidgetController {
                     traceVisibility(reason, lastHideReason)
                     lastHideReason = reason
                 }
-                // Hide the entire root (panel + button layer) so the buttons
-                // don't stay drawn over the camera view when the panel is expanded.
-                // Re-show is symmetric: same view, VISIBLE.
-                rootContainer?.visibility = if (reason != null) View.GONE else View.VISIBLE
+                widgetView?.visibility = if (reason != null) View.GONE else View.VISIBLE
                 if (reason != null) hideTrashZone()
             }
         }
@@ -577,26 +485,6 @@ object WidgetController {
         }
 
         scope.launch { collectRealRange(appCtx) { hybridState.value = hybridState.value.copy(realRange = it) } }
-
-        // Voice-session listening indicator (Wave B): reuses the existing ClusterEntryPoint Hilt
-        // bridge (already used by SteeringWheelKeyService) to reach the @Singleton VoiceController
-        // instead of adding a new global singleton.
-        scope.launch {
-            try {
-                val voiceController = EntryPointAccessors
-                    .fromApplication(appCtx, ClusterEntryPoint::class.java)
-                    .voiceController()
-                coroutineScope {
-                    launch { voiceController.listening.collect { listeningState.value = it } }
-                    launch { collectVoiceStatus(voiceController.status) { voiceStatusState.value = it } }
-                }
-            } catch (e: CancellationException) {
-                // The widget was taken down: the collector is cancelled by design, not broken.
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "listening subscription failed: ${e.message}")
-            }
-        }
     }
 
     @Synchronized
@@ -626,118 +514,176 @@ object WidgetController {
         params.x = clampedX
         params.y = clampedY
         try {
-            windowManager.updateViewLayout(rootContainer ?: view, params)
+            windowManager.updateViewLayout(view, params)
         } catch (e: Exception) {
             Log.w(TAG, "updateViewLayout scale: ${e.message}")
-        }
-        // If buttons are out while the user resizes, recompute the expanded box so
-        // the pockets track the new panel size.
-        if (expandedState.value) {
-            collapsePanel()
-            expandPanel()
         }
     }
 
     private data class WidgetSnapshot(
         val data: com.bydmate.app.data.remote.DiParsData?,
         val range: Double?,
-        val sessionStartedAt: Long?,
         val tripDistanceKm: Double?,
-        val consumption: ConsumptionState,
+        val tripKwh: Double?,
         val alpha: Float,
         val scale: Float,
         val hideOverlay: String?,
     )
 
     private data class UiBundle(
-        val consumption: ConsumptionState,
+        val tripKwh: Double?,
         val alpha: Float,
         val scale: Float,
         val hideOverlay: String?,
     )
 
-    // --- Button panel expand/collapse ---
+    // --- Buttons ---
 
-    @Synchronized
-    private fun expandPanel() {
-        if (expandedState.value) return
-        val root = rootContainer ?: return
-        val params = widgetParams ?: return
-        val windowManager = wm ?: return
-        val ctx = root.context ?: return
-        val metrics = ctx.resources.displayMetrics
-        // Remember the collapsed origin so collapse restores it exactly (an
-        // edge-clamped expansion may have shifted the panel).
-        collapsedX = params.x
-        collapsedY = params.y
-        val box = WidgetButtonLayout.expandedWindow(
-            collapsedX = params.x,
-            collapsedY = params.y,
-            panelWpx = currentWidgetWpx,
-            panelHpx = currentWidgetHpx,
-            buttonPx = dp(ctx, (BUTTON_DP * scaleState.value).toInt()),
-            gapPx = dp(ctx, (GAP_DP * scaleState.value).toInt()),
-            screenW = metrics.widthPixels,
-            screenH = metrics.heightPixels,
-        )
-        params.x = box.x
-        params.y = box.y
-        params.width = box.width
-        params.height = box.height
-        try {
-            windowManager.updateViewLayout(root, params)
-        } catch (e: Exception) {
-            Log.w(TAG, "expand updateViewLayout: ${e.message}")
-        }
-        expandedState.value = true
-    }
-
-    @Synchronized
-    private fun collapsePanel() {
-        if (!expandedState.value) return
-        val root = rootContainer ?: return
-        val params = widgetParams ?: return
-        val windowManager = wm ?: return
-        expandedState.value = false
-        // Shrink back to the panel-only window at the saved collapsed origin.
-        params.x = collapsedX
-        params.y = collapsedY
-        params.width = currentWidgetWpx
-        params.height = currentWidgetHpx
-        try {
-            windowManager.updateViewLayout(root, params)
-        } catch (e: Exception) {
-            Log.w(TAG, "collapse updateViewLayout: ${e.message}")
+    /** A tap (or an accessibility click) on [target]. Runs on the main thread. */
+    private fun onTarget(context: Context, target: WidgetTarget) {
+        Trace.event(TraceArea.WIDGET, "tap", "target" to target.name)
+        when (target) {
+            WidgetTarget.OPEN_APP -> openBydMate(context, widgetShowsFuel(hybridState.value.kind))
+            WidgetTarget.SPLIT_POCKET_CASTS -> startPair(context, target, QuickSplitShortcut.PAIR)
+            WidgetTarget.SPLIT_SPOTIFY -> startPair(context, target, QuickSplitShortcut.SPOTIFY_PAIR)
+            WidgetTarget.HEAT -> tapHeat(context)
         }
     }
 
-    private fun togglePanel() {
-        if (expandedState.value) collapsePanel() else expandPanel()
-    }
+    private fun WidgetButtonsState.splitState(target: WidgetTarget): SplitButtonState =
+        if (target == WidgetTarget.SPLIT_SPOTIFY) spotify else pocketCasts
+
+    private fun WidgetButtonsState.withSplit(target: WidgetTarget, state: SplitButtonState): WidgetButtonsState =
+        if (target == WidgetTarget.SPLIT_SPOTIFY) copy(spotify = state) else copy(pocketCasts = state)
 
     /**
-     * Button N pressed: run its rules through the engine and auto-collapse. When
-     * the engine reports 0 matches (no rule for button N, or the service isn't
-     * running) show a fail-soft toast. Result callback may arrive off the main
-     * thread, so the toast is posted to the main looper.
+     * Starts [pair] through [SplitSessionManager.start], so the split chosen in Settings applies.
+     * Every tap starts the pair; it never closes a split. A missing app or a start already under
+     * way makes the tap do nothing.
      */
-    private fun onWidgetButtonClick(context: Context, number: Int) {
-        TrackingService.fireAutomationButton(number) { matched ->
-            if (matched == 0) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    try {
-                        android.widget.Toast.makeText(
-                            context,
-                            context.getString(R.string.widget_button_no_rules, number),
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
-                    } catch (_: Exception) {}
-                }
+    private fun startPair(context: Context, target: WidgetTarget, pair: SplitPair) {
+        val buttons = buttonsState.value
+        if (buttons.splitState(target) != SplitButtonState.READY) return
+        if (buttons.pocketCasts == SplitButtonState.OPENING || buttons.spotify == SplitButtonState.OPENING) return
+        val appCtx = context.applicationContext
+        buttonsState.value = buttons.withSplit(target, SplitButtonState.OPENING)
+        actionScope.launch {
+            try {
+                val ep = EntryPointAccessors.fromApplication(appCtx, SplitWidgetEntryPoint::class.java)
+                val manager = ep.splitSessionManager()
+                val result = manager.start(pair)
+                val bootstrap = ep.helperBootstrap()
+                val message = QuickSplitShortcut.errorMessage(
+                    result = result,
+                    freeformUnsupported = manager.freeformUnsupported(),
+                    // Only a daemon that is dead RIGHT NOW makes the recorded reason relevant.
+                    adbBlocked = result == SplitStartResult.LAUNCH_FAILED && !bootstrap.isHealthy() &&
+                        bootstrap.lastSpawnFailure()?.reason == HelperBootstrap.SpawnFailReason.ADB_UNREACHABLE,
+                )
+                if (message != null) OverlayNotificationManager.show(appCtx, context.getString(message), "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "split start failed: ${e.message}")
+            } finally {
+                buttonsState.value = buttonsState.value.withSplit(target, SplitButtonState.READY)
             }
         }
-        collapsePanel()
     }
 
+    /** Seat + wheel heating: on to seat level 1 and wheel on, or both off. */
+    private fun tapHeat(context: Context) {
+        if (heatBusy) return
+        val toggle = heatToggle(context.applicationContext) ?: return
+        val appCtx = context.applicationContext
+        heatBusy = true
+        actionScope.launch {
+            try {
+                val ok = toggle.tap(TrackingService.lastData.value?.seatHeatDriver)
+                updateHeatHighlight()
+                if (!ok) {
+                    OverlayNotificationManager.show(appCtx, context.getString(R.string.widget_heat_failed), "")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "heat tap failed: ${e.message}")
+            } finally {
+                heatBusy = false
+            }
+        }
+    }
+
+    /** The heat button's state, built once: commands go through [ActionDispatcher], the wheel is read through the daemon. */
+    @Synchronized
+    private fun heatToggle(appCtx: Context): WidgetHeatToggle? {
+        heatToggle?.let { return it }
+        return try {
+            val ep = EntryPointAccessors.fromApplication(appCtx, SplitWidgetEntryPoint::class.java)
+            val dispatcher = ep.actionDispatcher()
+            val helper = ep.helperClient()
+            val label = appCtx.getString(R.string.widget_button_heat)
+            WidgetHeatToggle(
+                readWheel = {
+                    helper.read(WriteAllowlist.STEERING_HEAT_STATE_DEV, WriteAllowlist.STEERING_HEAT_STATE_FID)?.toInt()
+                },
+                dispatch = { command ->
+                    dispatcher.dispatch(ActionDef(command, label), TrackingService.lastData.value).success
+                },
+                now = android.os.SystemClock::elapsedRealtime,
+            ).also { heatToggle = it }
+        } catch (e: Exception) {
+            Log.w(TAG, "heat button unavailable: ${e.message}")
+            null
+        }
+    }
+
+    /** Reads the wheel heat state every [HEAT_POLL_MS] while the widget is attached. */
+    private fun startHeatPolling(appCtx: Context) {
+        val toggle = heatToggle(appCtx) ?: return
+        dataScope?.launch {
+            while (true) {
+                try {
+                    toggle.refresh()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "wheel heat read failed: ${e.message}")
+                }
+                updateHeatHighlight()
+                delay(HEAT_POLL_MS)
+            }
+        }
+    }
+
+    private fun updateHeatHighlight() {
+        val toggle = heatToggle ?: return
+        val on = toggle.isOn(TrackingService.lastData.value?.seatHeatDriver)
+        if (buttonsState.value.heatOn != on) buttonsState.value = buttonsState.value.copy(heatOn = on)
+    }
+
+    /** Which pair apps are installed and their launcher icons. A missing Waze disables both pairs. */
+    private fun loadButtons(context: Context, heatOn: Boolean): WidgetButtonsState {
+        val pm = context.packageManager
+        fun icon(pkg: String): androidx.compose.ui.graphics.ImageBitmap? = try {
+            pm.getApplicationIcon(pkg).toBitmap(ICON_PX, ICON_PX).asImageBitmap()
+        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+            // Not installed: the button draws its plain glyph instead.
+            Log.i(TAG, "no launcher icon for $pkg: ${e.message}")
+            null
+        }
+        fun installed(pkg: String) = pm.getLaunchIntentForPackage(pkg) != null
+        val waze = installed(QuickSplitShortcut.WAZE_PKG)
+        fun state(pkg: String) = if (waze && installed(pkg)) SplitButtonState.READY else SplitButtonState.NOT_INSTALLED
+        return WidgetButtonsState(
+            pocketCasts = state(QuickSplitShortcut.POCKET_CASTS_PKG),
+            spotify = state(QuickSplitShortcut.SPOTIFY_PKG),
+            heatOn = heatOn,
+            wazeIcon = icon(QuickSplitShortcut.WAZE_PKG),
+            pocketCastsIcon = icon(QuickSplitShortcut.POCKET_CASTS_PKG),
+            spotifyIcon = icon(QuickSplitShortcut.SPOTIFY_PKG),
+        )
+    }
     // --- Trash zone ---
 
     internal fun showTrashZone(context: Context) {
@@ -943,56 +889,6 @@ object WidgetController {
         hideInApps: Set<String>,
     ): Boolean = hideReason(cameraActive, youtubeForeground, hideOnYoutube, foregroundPkg, hideInApps) != null
 
-    /**
-     * Split-mode left tap, as an inverse toggle: no session → restore the last pair
-     * ([onNoPair] when nothing has been saved yet), session → [SplitSessionManager.exit].
-     * With [alwaysStart] the toggle loses its exit half — see below.
-     *
-     * A zombie session (state is Active but the panes are already dead) still routes to
-     * exit: exit() tears such a session down fail-soft, so the tap doubles as the manual
-     * recovery path. No pane-liveness probing here on purpose.
-     *
-     * The predicate reads [SplitSessionManager.state] synchronously; a tap racing a
-     * teardown is acceptable — the next tap simply starts a session.
-     *
-     * [onError] receives a string resource id so the decision stays Context-free
-     * (and unit-testable); the caller renders it via OverlayNotificationManager,
-     * whose show() is suspending — hence the suspend callback.
-     *
-     * [adbBlocked] is consulted only on a launch failure: every window op goes through the helper
-     * daemon, which cannot be (re)spawned without the on-device ADB channel, so a user whose ADB
-     * grant is gone needs to hear that instead of a bare "could not launch" (#133).
-     *
-     * [alwaysStart] drops the exit half of the toggle: on "platformized" firmware (UI7) the tap
-     * only ever starts or restores the pair, because a start over a live native session reshuffles
-     * the panes in place. Leaving the split there is the firmware's own slider, an automation
-     * split_screen_close or the voice agent — never this tap.
-     */
-    internal suspend fun runSplitTap(
-        manager: SplitSessionManager,
-        onNoPair: () -> Unit,
-        onError: suspend (Int) -> Unit,
-        adbBlocked: suspend () -> Boolean = { false },
-        alwaysStart: Boolean = false,
-    ) {
-        if (!alwaysStart && manager.state.value is SplitSessionState.Active) {
-            manager.exit()
-            return
-        }
-        when (manager.startLastPair()) {
-            null -> onNoPair()
-            SplitStartResult.OK -> Unit
-            SplitStartResult.FREEFORM_UNAVAILABLE -> onError(
-                if (manager.freeformUnsupported()) R.string.split_freeform_unsupported_hint
-                else R.string.split_freeform_reboot_hint
-            )
-            SplitStartResult.LAUNCH_FAILED -> onError(
-                if (adbBlocked()) R.string.split_launch_failed_adb else R.string.split_launch_failed
-            )
-            SplitStartResult.DISABLED -> onError(R.string.split_feature_disabled)
-        }
-    }
-
     // --- Touch handling ---
 
     private class WidgetTouchListener(
@@ -1014,8 +910,6 @@ object WidgetController {
         private var dragging = false
         private val longPressHandler = android.os.Handler(android.os.Looper.getMainLooper())
         private var longPressRunnable: Runnable? = null
-        private var singleTapRunnable: Runnable? = null
-        private var lastTapUpMs: Long = 0L
 
         override fun onTouch(v: android.view.View, event: MotionEvent): Boolean {
             val params = widgetParams ?: return false
@@ -1056,20 +950,6 @@ object WidgetController {
                         dragging = true
                         longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
                         longPressRunnable = null
-                        singleTapRunnable?.let { longPressHandler.removeCallbacks(it) }
-                        singleTapRunnable = null
-                        if (expandedState.value) {
-                            collapsePanel()
-                            // Re-anchor drag baseline to the collapsed window origin +
-                            // current finger so delta is zero at the instant of collapse.
-                            // Without this, initialParamX holds the expanded-window origin
-                            // (collapsedX - pocket) and every subsequent move positions the
-                            // now-collapsed panel one full pocket (~62dp) too far left.
-                            initialParamX = params.x
-                            initialParamY = params.y
-                            downX = event.rawX
-                            downY = event.rawY
-                        }
                         showTrashZone(context)
                     }
                     if (dragging) {
@@ -1084,7 +964,7 @@ object WidgetController {
                         params.x = clampedX
                         params.y = clampedY
                         try {
-                            windowManager.updateViewLayout(rootContainer ?: v, params)
+                            windowManager.updateViewLayout(v, params)
                         } catch (_: Exception) {}
 
                         // Trash zone hit-test (center-to-center)
@@ -1111,39 +991,10 @@ object WidgetController {
                     val wasTap = DragGestureLogic.isTap(0, 0, dx, dy, thresholdPx)
 
                     if (wasTap) {
-                        val width = v.width
-                        val buttonsEnabled = prefs.isButtonsEnabled()
-                        val leftTap = WidgetGestureLogic.isLeftZone(
-                            eventX = event.x, viewWidth = width, fraction = LEFT_TAP_FRACTION,
-                        ) && prefs.isLeftTapZoningEnabled()
-
-                        if (leftTap) {
-                            // Route left-zone tap to the user-configured mode.
-                            handleLeftTap()
-                        } else if (!buttonsEnabled) {
-                            // Feature off: a right/center tap opens BYDMate, as before.
-                            openBydMate(context, widgetShowsFuel(hybridState.value.kind))
-                        } else {
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val pending = singleTapRunnable
-                            if (pending != null &&
-                                WidgetGestureLogic.isWithinDoubleTapWindow(lastTapUpMs, now, DOUBLE_TAP_MS)
-                            ) {
-                                // Double tap: cancel the pending toggle, open BYDMate.
-                                longPressHandler.removeCallbacks(pending)
-                                singleTapRunnable = null
-                                lastTapUpMs = 0L
-                                openBydMate(context, widgetShowsFuel(hybridState.value.kind))
-                            } else {
-                                // First tap: arm a single-tap timer that toggles the panel.
-                                lastTapUpMs = now
-                                val r = Runnable {
-                                    singleTapRunnable = null
-                                    togglePanel()
-                                }
-                                singleTapRunnable = r
-                                longPressHandler.postDelayed(r, DOUBLE_TAP_MS)
-                            }
+                        // A cancelled gesture is never a tap; an ended one acts at once (no
+                        // double-tap wait): the button under the finger, or BYDMate.
+                        if (event.action == MotionEvent.ACTION_UP) {
+                            onTarget(context, WidgetGestureLogic.hitTest(event.x, event.y, v.width, v.height))
                         }
                     } else {
                         // End drag
@@ -1152,8 +1003,6 @@ object WidgetController {
                             detach("disabled")
                             return true
                         } else {
-                            collapsedX = params.x
-                            collapsedY = params.y
                             prefs.savePosition(params.x, params.y)
                         }
                         hideTrashZone()
@@ -1163,66 +1012,6 @@ object WidgetController {
                 }
             }
             return false
-        }
-
-        /** Dispatches to app-launch or split-screen based on the saved mode. */
-        private fun handleLeftTap() {
-            when (prefs.getLeftTapMode()) {
-                LeftTapMode.APP -> launchLeftApp()
-                LeftTapMode.SPLIT -> launchSplit()
-            }
-        }
-
-        private fun launchLeftApp() {
-            try {
-                val intent = context.packageManager
-                    .getLaunchIntentForPackage(prefs.getLeftTapAppPackage())
-                if (intent != null) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "launchLeftApp failed: ${e.message}")
-            }
-        }
-
-        /**
-         * Toggles the split session: starts the last saved pair, or exits the running
-         * one (see [runSplitTap]). If no pair exists yet, opens the first-pair picker
-         * overlay. Error states are shown via [OverlayNotificationManager].
-         */
-        private fun launchSplit() {
-            dataScope?.launch {
-                try {
-                    val ep = EntryPointAccessors.fromApplication(
-                        context.applicationContext,
-                        SplitWidgetEntryPoint::class.java,
-                    )
-                    val manager = ep.splitSessionManager()
-                    runSplitTap(
-                        manager = manager,
-                        onNoPair = { ep.splitOverlayController().showFirstPairPicker() },
-                        onError = { res ->
-                            OverlayNotificationManager.show(
-                                context.applicationContext,
-                                context.getString(res),
-                                "",
-                            )
-                        },
-                        adbBlocked = {
-                            // Only a daemon that is dead RIGHT NOW makes the recorded reason
-                            // relevant: a later successful spawn leaves the old record in place
-                            // for the dump, but isHealthy() then keeps it out of the UI.
-                            val bootstrap = ep.helperBootstrap()
-                            !bootstrap.isHealthy() && bootstrap.lastSpawnFailure()?.reason ==
-                                HelperBootstrap.SpawnFailReason.ADB_UNREACHABLE
-                        },
-                        alwaysStart = manager.isNativePanesFirmware(),
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "launchSplit failed: ${e.message}")
-                }
-            }
         }
     }
 }
