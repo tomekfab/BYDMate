@@ -13,26 +13,39 @@ Releases are built only from `origin/main`. The full rule and the version checks
 the repo's `AGENTS.md`. In short: merge first, check the `versionCode` on `origin/main`, on
 the mini's served manifest and on the car, and release a higher one.
 
-Steps (the same as 6.4–6.7):
+Since 6.9 (2026-12-13) releases are built on the Mac mini. The user moved both signing
+keys there so a release no longer waits for the MacBook. The keys on the mini:
 
-1. **Build on the MacBook**, from a clean checkout of `origin/main`. The APK signing key and
-   the manifest signing key live only there:
-   - the APK signer is the MacBook's debug keystore, SHA-256 `645969d3ed31c6f2d38e7530acc4fdc7ae60f456b97bb85b8280c85e8805a9b1`
-   - the manifest key is `~/.config/bydmate/private-updates/manifest-signer.pem`
+- APK signing key: the MacBook's debug keystore, SHA-256
+  `645969d3ed31c6f2d38e7530acc4fdc7ae60f456b97bb85b8280c85e8805a9b1`. A copy is at
+  `~/.config/bydmate/signing/debug.keystore`, and it is also installed as
+  `~/.android/debug.keystore`, so Gradle signs debug builds with it. The mini's own old
+  keystore is kept as `~/.android/debug.keystore.mini-original`.
+- Manifest signing key: `~/.config/bydmate/private-updates/manifest-signer.pem`.
 
-   `./gradlew :app:assembleDebug -PbydmateUpdateChannel=bydmate-mini -PbydmateUpdatePublicKey=<Base64 DER SPKI of that key>`.
-   Check the signer with `apksigner verify --print-certs`.
-2. **Stage on the MacBook:** run `node tools/private-updates/publish.mjs stage`. Set
-   `--installed-version` to the version the car runs, `--apk-signer-sha256` to the signer
-   above, and the expiry to at most 14 days.
-3. **Copy the staged files to the mini.** Serve `manifest.json` and `apk/<sha256>.apk`
-   from the MacBook over the tailnet for a short time, download them on the mini and check
-   the SHA-256. Taildrop saves files to `~/Downloads`, which agent shells cannot read.
-4. **Apply on the mini:** run `node tools/private-updates/publish.mjs apply` with
+Both files are mode 600 in mode-700 folders. Never print them or copy them anywhere else.
+The car only accepts an APK signed with the key above; an APK with another key cannot
+update the installed app.
+
+Steps, all on the mini:
+
+1. **Clean checkout of `origin/main`**, for example a detached worktree. Build env:
+   `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`,
+   `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools`, `node` in `~/.local/bin`.
+2. **Build:**
+   `./gradlew :app:assembleDebug -PbydmateUpdateChannel=bydmate-mini -PbydmateUpdatePublicKey="$(openssl pkey -in ~/.config/bydmate/private-updates/manifest-signer.pem -pubout -outform DER | base64)"`.
+   Check the signer with `apksigner verify --print-certs`; it must be the SHA-256 above.
+3. **Stage:** `node tools/private-updates/publish.mjs stage` with `--apk`, `--build-tools`
+   (an SDK build-tools folder), `--staged-dir` (a new folder under `~/.config/bydmate/`),
+   `--private-key` (the manifest key), `--installed-version` (the version the car runs),
+   `--apk-signer-sha256` (the signer above), `--expires-at-ms` (at most 14 days ahead) and
+   `--notes` (a path to a text file, not the text itself).
+4. **Apply:** `node tools/private-updates/publish.mjs apply` with `--staged-dir`,
    `--release-dir "$HOME/Library/Application Support/BYDMateUpdates/releases"` and
    `--public-key "$HOME/Library/Application Support/BYDMateUpdates/channel/production-public.der"`.
 5. **Verify** over `https://bobs-mac-mini-openclaw.tail3549c7.ts.net:9444/manifest.json`:
-   check the version, and that the APK downloads with the same SHA-256.
+   the payload is URL-safe Base64 JSON. Check `versionCode`, and that the APK at `apkPath`
+   downloads with the same SHA-256. Then delete the staged folder.
 
 ## Mac mini service
 
@@ -63,8 +76,8 @@ Pass the reported fingerprint in lowercase with no separators. The
 publisher independently inspects the candidate with the SDK, checks the
 signer and version, and signs a manifest for the bytes it staged.
 
-Use the operator's protected local P-256 manifest signing key in PEM format. Keep the manifest signing key and APK signing
-key separate and off the Mini. The staged directory must be a new path under a
+Use the operator's protected local P-256 manifest signing key in PEM format. Since 6.9
+both keys live on the Mini; see "Release from main". The staged directory must be a new path under a
 trusted local directory.
 
 ```sh
