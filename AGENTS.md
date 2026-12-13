@@ -17,7 +17,7 @@ Before you build a release:
    `app/build.gradle.kts` must be higher than every one of these:
    - `origin/main`: `git show origin/main:app/build.gradle.kts | grep versionCode`
    - what the mini serves: decode the `payload` of
-     `https://bobs-mac-mini-openclaw.tail3549c7.ts.net:9444/manifest.json` (Base64 JSON)
+     `https://bobs-mac-mini-openclaw.tail3549c7.ts.net:9444/manifest.json` (URL-safe Base64 JSON)
      and read `versionCode`. The current release is also in
      `~/Library/Application Support/BYDMateUpdates/releases/manifest.json` on the mini.
    - what the car has installed (ask the user, or read it from remote diagnostics).
@@ -25,7 +25,7 @@ Before you build a release:
    If `origin/main` is behind what the mini serves, a release was made from a branch. Stop
    and get that branch merged into `main` before you build anything new.
 3. **Bump the version on `main`** through a PR, with a `CHANGELOG.md` entry, and merge it.
-4. **Stage and publish** as described in `tools/private-updates/README.md` ("Release from main").
+4. **Build, stage and publish on the Mac mini** as described in `tools/private-updates/README.md` ("Release from main"). Both signing keys are on the mini since 6.9.
 
 ## Pull requests
 
