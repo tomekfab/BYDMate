@@ -32,6 +32,7 @@ Full releases with APKs: <https://github.com/AndyShaman/BYDMate/releases>.
 - Automate: the “Button press” trigger, also from what the AI agent can create. Existing rules that use it stay listed but no longer fire.
 
 ### Fixed
+- Real range now learns from drives that end with the head unit powering off. BYDMate learned only when it saw the ignition go off while still running, which a DM-i head unit rarely allows, so the range stayed on your setup estimates. Such drives are now learned when the next drive starts, including those already stored on the car.
 - Tailscale for the OpenClaw assistant: the connect request now also reaches a Tailscale app that the head unit force-stopped (Android dropped it silently before), and while the assistant keeps failing to connect, BYDMate asks Tailscale to connect again at most every 5 minutes instead of only at service start, screen wake or a new network.
 
 ## [4.0.1] - 2026-10-14
