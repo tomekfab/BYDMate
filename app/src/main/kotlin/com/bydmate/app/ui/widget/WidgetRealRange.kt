@@ -50,7 +50,9 @@ internal fun widgetRangeLines(
 ): WidgetRangeLines {
     fun fmt(template: String, a: Int, b: Int? = null): String =
         if (b == null) String.format(Locale.ROOT, template, a) else String.format(Locale.ROOT, template, a, b)
-    val combined = range?.combinedKm?.let(RealRangeCalculator::roundCombined)
+    // 1 km, not the 10 km steps used elsewhere: on the widget the number must move while driving.
+    // The "likely" band keeps 10 km steps, so the estimate does not look more exact than it is.
+    val combined = range?.combinedKm?.let(RealRangeCalculator::roundElectric)
     val battery = range?.electric?.km?.let(RealRangeCalculator::roundElectric)
     val petrol = range?.petrol?.km?.let(RealRangeCalculator::roundElectric)
     val low = range?.combinedLowKm?.let(RealRangeCalculator::roundCombined)

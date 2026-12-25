@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -70,7 +71,7 @@ internal enum class SplitButtonState { READY, OPENING, NOT_INSTALLED }
 internal data class WidgetButtonsState(
     val pocketCasts: SplitButtonState = SplitButtonState.READY,
     val spotify: SplitButtonState = SplitButtonState.READY,
-    val heatOn: Boolean = false,
+    val heat: HeatButtonState = HeatButtonState.OFF,
     val wazeIcon: ImageBitmap? = null,
     val pocketCastsIcon: ImageBitmap? = null,
     val spotifyIcon: ImageBitmap? = null,
@@ -84,7 +85,8 @@ internal data class WidgetButtonsState(
  * Right: three stacked buttons — Waze + Pocket Casts, Waze + Spotify, and seat + wheel heating.
  *
  * Touches never reach Compose: WidgetController's touch listener owns drag and tap and maps a tap
- * through [WidgetGestureLogic.hitTest]. [onTap] serves the accessibility actions only.
+ * through [WidgetGestureLogic.hitTest]. [onTap] serves the accessibility actions only; [pressed]
+ * is the button under a resting finger, set by the same listener.
  */
 @Composable
 internal fun FloatingWidgetView(
@@ -99,6 +101,7 @@ internal fun FloatingWidgetView(
     petrol: HybridPetrolPresentation? = null,
     realRange: RealRange? = null,
     buttons: WidgetButtonsState = WidgetButtonsState(),
+    pressed: WidgetTarget? = null,
     onTap: (WidgetTarget) -> Unit = {},
 ) {
     val status = widgetBorderStatus(kind, soc, voltage12v)
@@ -140,7 +143,7 @@ internal fun FloatingWidgetView(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             Spacer(Modifier.width(WidgetStyle.INFO_GAP_DP.dp))
-            ButtonColumn(buttons, onTap)
+            ButtonColumn(buttons, pressed, onTap)
         }
     }
 }
@@ -308,7 +311,7 @@ internal fun widgetPartsLine(lines: WidgetRangeLines?): String? = when {
 // ---- Buttons ----
 
 @Composable
-private fun ButtonColumn(buttons: WidgetButtonsState, onTap: (WidgetTarget) -> Unit) {
+private fun ButtonColumn(buttons: WidgetButtonsState, pressed: WidgetTarget?, onTap: (WidgetTarget) -> Unit) {
     Column(
         modifier = Modifier.width(WidgetStyle.BUTTON_WIDTH_DP.dp),
         verticalArrangement = Arrangement.spacedBy(WidgetStyle.BUTTON_GAP_DP.dp, Alignment.CenterVertically),
@@ -319,6 +322,7 @@ private fun ButtonColumn(buttons: WidgetButtonsState, onTap: (WidgetTarget) -> U
             wazeIcon = buttons.wazeIcon,
             appIcon = buttons.pocketCastsIcon,
             fallback = PodcastGlyph,
+            pressed = pressed == WidgetTarget.SPLIT_POCKET_CASTS,
             onClick = { onTap(WidgetTarget.SPLIT_POCKET_CASTS) },
         )
         SplitButton(
@@ -327,9 +331,14 @@ private fun ButtonColumn(buttons: WidgetButtonsState, onTap: (WidgetTarget) -> U
             wazeIcon = buttons.wazeIcon,
             appIcon = buttons.spotifyIcon,
             fallback = MusicGlyph,
+            pressed = pressed == WidgetTarget.SPLIT_SPOTIFY,
             onClick = { onTap(WidgetTarget.SPLIT_SPOTIFY) },
         )
-        HeatButton(on = buttons.heatOn, onClick = { onTap(WidgetTarget.HEAT) })
+        HeatButton(
+            state = buttons.heat,
+            pressed = pressed == WidgetTarget.HEAT,
+            onClick = { onTap(WidgetTarget.HEAT) },
+        )
     }
 }
 
@@ -340,6 +349,7 @@ private fun SplitButton(
     wazeIcon: ImageBitmap?,
     appIcon: ImageBitmap?,
     fallback: ImageVector,
+    pressed: Boolean,
     onClick: () -> Unit,
 ) {
     val label = when (state) {
@@ -357,17 +367,12 @@ private fun SplitButton(
         description = description,
         active = state == SplitButtonState.OPENING,
         dimmed = state == SplitButtonState.NOT_INSTALLED,
+        pressed = pressed,
         onClick = onClick.takeIf { state == SplitButtonState.READY },
     ) {
         Tile(bitmap = wazeIcon, glyph = NavigationGlyph)
         if (state == SplitButtonState.OPENING) {
-            Tile(overlap = true) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(11.dp),
-                    color = WidgetStyle.battery,
-                    strokeWidth = 1.5.dp,
-                )
-            }
+            SpinnerTile()
         } else {
             Tile(bitmap = appIcon, glyph = fallback, overlap = true)
         }
@@ -375,18 +380,47 @@ private fun SplitButton(
 }
 
 @Composable
-private fun HeatButton(on: Boolean, onClick: () -> Unit) {
+private fun HeatButton(state: HeatButtonState, pressed: Boolean, onClick: () -> Unit) {
+    val on = state == HeatButtonState.ON
+    val busy = state == HeatButtonState.TURNING_ON || state == HeatButtonState.TURNING_OFF
     val tint = if (on) WidgetStyle.battery else WidgetStyle.textPrimary
     WidgetButton(
-        label = stringResource(if (on) R.string.widget_button_heat_on else R.string.widget_button_heat),
-        description = stringResource(if (on) R.string.widget_cd_heat_on else R.string.widget_cd_heat_off),
-        active = on,
-        activeBorder = 2.dp,
+        label = stringResource(
+            when (state) {
+                HeatButtonState.OFF -> R.string.widget_button_heat
+                HeatButtonState.ON -> R.string.widget_button_heat_on
+                HeatButtonState.TURNING_ON -> R.string.widget_button_heat_turning_on
+                HeatButtonState.TURNING_OFF -> R.string.widget_button_heat_turning_off
+            },
+        ),
+        description = stringResource(
+            when {
+                busy -> R.string.widget_cd_heat_busy
+                on -> R.string.widget_cd_heat_on
+                else -> R.string.widget_cd_heat_off
+            },
+        ),
+        active = on || busy,
+        activeBorder = if (on) 2.dp else 1.dp,
         dimmed = false,
-        onClick = onClick,
+        pressed = pressed,
+        // The car is still answering the last tap: a second tap would not be sent.
+        onClick = onClick.takeIf { !busy },
     ) {
         Tile(glyph = SeatHeatGlyph, tint = tint)
-        Tile(glyph = WheelGlyph, tint = tint, overlap = true)
+        if (busy) SpinnerTile() else Tile(glyph = WheelGlyph, tint = tint, overlap = true)
+    }
+}
+
+/** The second tile of a button whose action is on its way: a small spinner. */
+@Composable
+private fun SpinnerTile() {
+    Tile(overlap = true) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(11.dp),
+            color = WidgetStyle.battery,
+            strokeWidth = 1.5.dp,
+        )
     }
 }
 
@@ -399,15 +433,25 @@ private fun WidgetButton(
     dimmed: Boolean,
     onClick: (() -> Unit)?,
     activeBorder: Dp = 1.dp,
+    pressed: Boolean = false,
     tiles: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(WidgetStyle.BUTTON_CORNER_DP.dp)
     Box(
         modifier = Modifier
             .size(WidgetStyle.BUTTON_WIDTH_DP.dp, WidgetStyle.BUTTON_HEIGHT_DP.dp)
+            // Pressed: a lighter face and a slight shrink, unlike any resting state, so the
+            // finger sees the button take the touch even on a button that is already on.
+            .scale(if (pressed) PRESSED_SCALE else 1f)
             .alpha(if (dimmed) DIMMED_ALPHA else 1f)
             .clip(shape)
-            .background(if (active) WidgetStyle.buttonActive else WidgetStyle.button)
+            .background(
+                when {
+                    pressed -> WidgetStyle.tile
+                    active -> WidgetStyle.buttonActive
+                    else -> WidgetStyle.button
+                },
+            )
             .border(
                 width = if (active) activeBorder else 1.dp,
                 color = if (active) WidgetStyle.battery else WidgetStyle.buttonBorder,
@@ -469,6 +513,7 @@ private fun Tile(
 }
 
 private const val DIMMED_ALPHA = 0.45f
+private const val PRESSED_SCALE = 0.95f
 
 /** Plain stroke glyphs on a 24-unit grid, the mockup's stand-ins for a missing app icon. */
 private fun strokeGlyph(name: String, vararg paths: String): ImageVector =

@@ -438,6 +438,9 @@ class TrackingService : Service(), LocationListener {
         private val _lastRangeKm = MutableStateFlow<Double?>(null)
         val lastRangeKm: StateFlow<Double?> = _lastRangeKm
 
+        /** Freshness of the widget's values while driving; a "data-lag" trace line once a minute. */
+        internal val dataLag = DataLagStats()
+
         /** Live trip distance (current odometer - session-start odometer). Null when idle or data unready. */
         private val _tripDistanceKm = MutableStateFlow<Double?>(null)
         val tripDistanceKm: StateFlow<Double?> = _tripDistanceKm
@@ -1622,6 +1625,7 @@ class TrackingService : Service(), LocationListener {
 
             sharedAdaptiveLoop.samples.collect { sample ->
                 val data = sample.data
+                val tickStartMs = android.os.SystemClock.elapsedRealtime()
                 try {
                     _lastData.value = data
                     lastDataAtMs = System.currentTimeMillis()
@@ -1840,11 +1844,28 @@ class TrackingService : Service(), LocationListener {
                     // DM-i counter snapshots for the energydata trips; no-op unless HYBRID.
                     runCatching { counterSnapshotWriter.onTick(data, vehicleKindMonitor.kind.value, nowMs) }
                         .onFailure { Log.w(TAG, "CounterSnapshotWriter.onTick failed", it) }
+                    recordDataLag(sample, tickStartMs)
                 } catch (e: Exception) {
                     Log.e(TAG, "Downstream consumer threw on tick: ${e.message}", e)
                 }
             }
         }
+    }
+
+    /** Every widget value of [sample] is published by now: feed [dataLag], trace a full window. */
+    private fun recordDataLag(sample: com.bydmate.app.data.loop.TimedSnapshot, tickStartMs: Long) {
+        val summary = dataLag.record(
+            driving = com.bydmate.app.data.loop.LoopFsm.classify(sample.data) == com.bydmate.app.data.loop.LoopState.DRIVE,
+            measuredAtMs = sample.measuredAtElapsedMs,
+            tickStartMs = tickStartMs,
+            tickEndMs = android.os.SystemClock.elapsedRealtime(),
+        ) ?: return
+        Log.i(TAG, "Widget data lag: $summary")
+        Trace.event(
+            TraceArea.WIDGET, "data-lag",
+            "ticks" to summary.ticks, "gapMaxMs" to summary.gapMaxMs, "ageAvgMs" to summary.ageAvgMs,
+            "ageMaxMs" to summary.ageMaxMs, "waitMaxMs" to summary.waitMaxMs, "petrol" to summary.petrolUpdates,
+        )
     }
 
     /**

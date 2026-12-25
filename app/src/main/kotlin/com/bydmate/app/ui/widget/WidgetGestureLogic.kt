@@ -31,4 +31,19 @@ internal object WidgetGestureLogic {
         val index = ((yDp - columnTop + WidgetStyle.BUTTON_GAP_DP / 2f) / pitch).toInt()
         return buttonTargets[index.coerceIn(0, buttonTargets.lastIndex)]
     }
+
+    /**
+     * The button to light up while a finger rests on [target], or null: the range area has no
+     * button look, and a button that would ignore the tap (app missing, already opening, heat
+     * change in flight) must not look like it took it.
+     */
+    fun pressedTarget(target: WidgetTarget, buttons: WidgetButtonsState): WidgetTarget? {
+        val accepts = when (target) {
+            WidgetTarget.OPEN_APP -> false
+            WidgetTarget.SPLIT_POCKET_CASTS -> buttons.pocketCasts == SplitButtonState.READY
+            WidgetTarget.SPLIT_SPOTIFY -> buttons.spotify == SplitButtonState.READY
+            WidgetTarget.HEAT -> buttons.heat == HeatButtonState.ON || buttons.heat == HeatButtonState.OFF
+        }
+        return target.takeIf { accepts }
+    }
 }

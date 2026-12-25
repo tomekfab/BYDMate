@@ -53,6 +53,7 @@ class WidgetHeatButtonTest {
         var now = 1_000L
         var failCommand: String? = null
         val sent = mutableListOf<String>()
+        var toggleUnderTest: WidgetHeatToggle? = null
         val toggle = WidgetHeatToggle(
             readWheel = { wheel },
             dispatch = { cmd -> sent += cmd; cmd != failCommand },
@@ -75,27 +76,89 @@ class WidgetHeatButtonTest {
         assertTrue(f.toggle.isOn(seatLevel = 2))
     }
 
+    /** A tap as the controller makes it: [WidgetHeatToggle.begin] at once, then [WidgetHeatToggle.send]. */
+    private suspend fun Fakes.tap(seatLevel: Int?): Boolean {
+        assertTrue(toggle.begin(seatLevel))
+        return toggle.send()
+    }
+
+    @Test fun `begin shows turning on at once, before any command is sent`() = runTest {
+        val f = Fakes()
+        f.toggle.refresh()
+        assertTrue(f.toggle.begin(seatLevel = 0))
+        assertEquals(HeatButtonState.TURNING_ON, f.toggle.state(seatLevel = 0))
+        assertTrue(f.sent.isEmpty())
+    }
+
+    @Test fun `begin while on shows turning off`() = runTest {
+        val f = Fakes()
+        f.toggle.refresh()
+        assertTrue(f.toggle.begin(seatLevel = 2))
+        assertEquals(HeatButtonState.TURNING_OFF, f.toggle.state(seatLevel = 2))
+    }
+
+    @Test fun `while the commands run the button stays busy and a second tap is refused`() = runTest {
+        val f = Fakes()
+        val seen = mutableListOf<Pair<HeatButtonState, Boolean>>()
+        val toggle = WidgetHeatToggle(
+            readWheel = { 1 },
+            dispatch = { cmd ->
+                f.sent += cmd
+                seen += f.toggleUnderTest!!.state(seatLevel = 0) to f.toggleUnderTest!!.begin(seatLevel = 0)
+                true
+            },
+            now = { f.now },
+        )
+        f.toggleUnderTest = toggle
+        toggle.refresh()
+        assertTrue(toggle.begin(seatLevel = 0))
+        assertTrue(toggle.send())
+        assertEquals(listOf(HeatButtonState.TURNING_ON to false, HeatButtonState.TURNING_ON to false), seen)
+        // Done: a new tap is accepted again.
+        assertEquals(HeatButtonState.ON, toggle.state(seatLevel = 0))
+        assertTrue(toggle.begin(seatLevel = 0))
+    }
+
+    @Test fun `a throwing command clears the busy state`() = runTest {
+        val toggle = WidgetHeatToggle(readWheel = { 1 }, dispatch = { error("binder died") }, now = { 0L })
+        toggle.refresh()
+        assertTrue(toggle.begin(seatLevel = 0))
+        try {
+            toggle.send()
+        } catch (_: IllegalStateException) {
+            // The controller logs it; the state must not stay busy.
+        }
+        assertEquals(HeatButtonState.OFF, toggle.state(seatLevel = 0))
+        assertTrue(toggle.begin(seatLevel = 0))
+    }
+
+    @Test fun `send without begin does nothing`() = runTest {
+        val f = Fakes()
+        assertFalse(f.toggle.send())
+        assertTrue(f.sent.isEmpty())
+    }
+
     @Test fun `a tap while off sends the on commands and highlights at once`() = runTest {
         val f = Fakes()
         f.toggle.refresh()
-        assertTrue(f.toggle.tap(seatLevel = 0))
+        assertTrue(f.tap(seatLevel = 0))
         assertEquals(WidgetHeatButton.commandsForTap(on = false), f.sent)
         // The car has not reported yet: the optimistic state shows "on".
-        assertTrue(f.toggle.isOn(seatLevel = 0))
+        assertEquals(HeatButtonState.ON, f.toggle.state(seatLevel = 0))
     }
 
     @Test fun `a tap while on sends the off commands`() = runTest {
         val f = Fakes()
         f.toggle.refresh()
-        assertTrue(f.toggle.tap(seatLevel = 2))
+        assertTrue(f.tap(seatLevel = 2))
         assertEquals(WidgetHeatButton.commandsForTap(on = true), f.sent)
-        assertFalse(f.toggle.isOn(seatLevel = 2))
+        assertEquals(HeatButtonState.OFF, f.toggle.state(seatLevel = 2))
     }
 
     @Test fun `the optimistic state expires when the car never confirms`() = runTest {
         val f = Fakes()
         f.toggle.refresh()
-        f.toggle.tap(seatLevel = 0)
+        f.tap(seatLevel = 0)
         f.now += WidgetHeatToggle.OPTIMISTIC_MS + 1
         assertFalse(f.toggle.isOn(seatLevel = 0))
     }
@@ -103,7 +166,7 @@ class WidgetHeatButtonTest {
     @Test fun `once the car confirms, its reading wins`() = runTest {
         val f = Fakes()
         f.toggle.refresh()
-        f.toggle.tap(seatLevel = 0)
+        f.tap(seatLevel = 0)
         assertTrue(f.toggle.isOn(seatLevel = 1))
         // Later the driver turns it off on the car: the reading is followed, not the old tap.
         f.wheel = 1
@@ -115,8 +178,8 @@ class WidgetHeatButtonTest {
         val f = Fakes()
         f.failCommand = LevelFamily.SEAT_HEAT_DRIVER.command(1)
         f.toggle.refresh()
-        assertFalse(f.toggle.tap(seatLevel = 0))
+        assertFalse(f.tap(seatLevel = 0))
         assertEquals(2, f.sent.size)
-        assertFalse(f.toggle.isOn(seatLevel = 0))
+        assertEquals(HeatButtonState.OFF, f.toggle.state(seatLevel = 0))
     }
 }

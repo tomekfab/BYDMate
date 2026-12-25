@@ -249,7 +249,9 @@ class WidgetPreviewCaptureTest {
             buttons = WidgetButtonsState(pocketCasts = SplitButtonState.OPENING)),
         PreviewCase(background, scaleFactor, case = "not_installed",
             buttons = WidgetButtonsState(spotify = SplitButtonState.NOT_INSTALLED)),
-        PreviewCase(background, scaleFactor, case = "heat_on", buttons = WidgetButtonsState(heatOn = true)),
+        PreviewCase(background, scaleFactor, case = "heat_on", buttons = WidgetButtonsState(heat = HeatButtonState.ON)),
+        PreviewCase(background, scaleFactor, case = "heat_turning_on",
+            buttons = WidgetButtonsState(heat = HeatButtonState.TURNING_ON)),
     )
 
     private fun Background.dataOk(scaleFactor: Float, fontScale: Float = 1f) = PreviewCase(
@@ -290,7 +292,7 @@ class WidgetPreviewCaptureTest {
 
     private companion object {
         const val OUTPUT_DIRECTORY = "widget-preview"
-        // 3 backgrounds x 8 data and button cases, 2 sizes x 3 backgrounds, 3 at font scale 1.3.
-        const val EXPECTED_CAPTURE_COUNT = 33
+        // 3 backgrounds x 9 data and button cases, 2 sizes x 3 backgrounds, 3 at font scale 1.3.
+        const val EXPECTED_CAPTURE_COUNT = 36
     }
 }
