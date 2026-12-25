@@ -30,7 +30,8 @@ class WidgetRealRangeTest {
     @Test
     fun `small widget leads with combined and lists parts`() {
         val lines = widgetRangeLines(range())
-        assertEquals("660 km", lines.headline)
+        assertEquals("663 km", lines.headline)
+        assertEquals("663", lines.valueText)
         assertEquals("28 battery · 635 petrol", lines.parts)
     }
 

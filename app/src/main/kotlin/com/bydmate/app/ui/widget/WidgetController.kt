@@ -175,8 +175,9 @@ object WidgetController {
     private const val TRASH_RADIUS_DP = 48
     private const val LONG_PRESS_MS = 1500L
     private const val SUPPRESSED_PREFIX = "suppressed:"
-    /** How often the steering wheel heat state is read while the widget is attached. */
-    private const val HEAT_POLL_MS = 5_000L
+    /** How often the steering wheel heat state is read while the widget is attached. One daemon
+     *  binder read; the seat level needs none, it comes with every data sample. */
+    private const val HEAT_POLL_MS = 2_000L
     private const val ICON_PX = 64
 
     @Volatile private var appForegrounded: Boolean = false
@@ -220,6 +221,8 @@ object WidgetController {
     private var scaleState = mutableStateOf(1.0f)
     private var trashActive = mutableStateOf(false)
     private var buttonsState = mutableStateOf(WidgetButtonsState())
+    /** The button under a resting finger, lit at once; the tap itself acts on finger up. */
+    private var pressedState = mutableStateOf<WidgetTarget?>(null)
 
     /**
      * Split starts and heat taps run here, not in [dataScope]: a detach must not cut a command in
@@ -227,7 +230,6 @@ object WidgetController {
      */
     private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     @Volatile private var heatToggle: WidgetHeatToggle? = null
-    @Volatile private var heatBusy = false
 
     @Synchronized
     fun attach(context: Context, reason: String = "unspecified") {
@@ -285,7 +287,8 @@ object WidgetController {
         val lifecycleOwner = OverlayLifecycleOwner().also { it.onCreate() }
         widgetLifecycle = lifecycleOwner
 
-        buttonsState.value = loadButtons(appCtx, buttonsState.value.heatOn)
+        buttonsState.value = loadButtons(appCtx, buttonsState.value.heat)
+        pressedState.value = null
 
         val panelCompose = ComposeView(viewCtx).apply {
             // Dispose on view detach to avoid attach-vs-onDestroy race (see ListeningOverlay).
@@ -306,6 +309,7 @@ object WidgetController {
                     petrol = hybrid.petrol,
                     realRange = hybrid.realRange,
                     buttons = buttonsState.value,
+                    pressed = pressedState.value,
                     onTap = { target -> onTarget(viewCtx, target) },
                 )
             }
@@ -379,6 +383,7 @@ object WidgetController {
         dataScope?.cancel()
         dataScope = null
         hybridState.value = hybridState.value.copy(petrol = null)
+        pressedState.value = null
 
         hideTrashZone()
 
@@ -474,12 +479,17 @@ object WidgetController {
                     lastHideReason = reason
                 }
                 widgetView?.visibility = if (reason != null) View.GONE else View.VISIBLE
-                if (reason != null) hideTrashZone()
+                if (reason != null) {
+                    hideTrashZone()
+                    // A hidden view gets no finger-up: do not bring a stale press back with it.
+                    pressedState.value = null
+                }
             }
         }
 
         scope.launch {
             collectHybridPetrol(appCtx) { kind, petrol ->
+                if (petrol != null && petrol != hybridState.value.petrol) TrackingService.dataLag.petrolUpdated()
                 hybridState.value = hybridState.value.copy(kind = kind, petrol = petrol)
             }
         }
@@ -591,17 +601,19 @@ object WidgetController {
         }
     }
 
-    /** Seat + wheel heating: on to seat level 1 and wheel on, or both off. */
+    /**
+     * Seat + wheel heating: on to seat level 1 and wheel on, or both off. The button switches to
+     * "Turning on…/off…" in this same frame, before the 1–3 s the car takes to confirm, and
+     * refuses further taps until then.
+     */
     private fun tapHeat(context: Context) {
-        if (heatBusy) return
         val toggle = heatToggle(context.applicationContext) ?: return
+        if (!toggle.begin(TrackingService.lastData.value?.seatHeatDriver)) return
+        updateHeatHighlight()
         val appCtx = context.applicationContext
-        heatBusy = true
         actionScope.launch {
             try {
-                val ok = toggle.tap(TrackingService.lastData.value?.seatHeatDriver)
-                updateHeatHighlight()
-                if (!ok) {
+                if (!toggle.send()) {
                     OverlayNotificationManager.show(appCtx, context.getString(R.string.widget_heat_failed), "")
                 }
             } catch (e: CancellationException) {
@@ -609,7 +621,7 @@ object WidgetController {
             } catch (e: Exception) {
                 Log.w(TAG, "heat tap failed: ${e.message}")
             } finally {
-                heatBusy = false
+                updateHeatHighlight()
             }
         }
     }
@@ -658,12 +670,12 @@ object WidgetController {
 
     private fun updateHeatHighlight() {
         val toggle = heatToggle ?: return
-        val on = toggle.isOn(TrackingService.lastData.value?.seatHeatDriver)
-        if (buttonsState.value.heatOn != on) buttonsState.value = buttonsState.value.copy(heatOn = on)
+        val heat = toggle.state(TrackingService.lastData.value?.seatHeatDriver)
+        if (buttonsState.value.heat != heat) buttonsState.value = buttonsState.value.copy(heat = heat)
     }
 
     /** Which pair apps are installed and their launcher icons. A missing Waze disables both pairs. */
-    private fun loadButtons(context: Context, heatOn: Boolean): WidgetButtonsState {
+    private fun loadButtons(context: Context, heat: HeatButtonState): WidgetButtonsState {
         val pm = context.packageManager
         fun icon(pkg: String): androidx.compose.ui.graphics.ImageBitmap? = try {
             pm.getApplicationIcon(pkg).toBitmap(ICON_PX, ICON_PX).asImageBitmap()
@@ -678,7 +690,7 @@ object WidgetController {
         return WidgetButtonsState(
             pocketCasts = state(QuickSplitShortcut.POCKET_CASTS_PKG),
             spotify = state(QuickSplitShortcut.SPOTIFY_PKG),
-            heatOn = heatOn,
+            heat = heat,
             wazeIcon = icon(QuickSplitShortcut.WAZE_PKG),
             pocketCastsIcon = icon(QuickSplitShortcut.POCKET_CASTS_PKG),
             spotifyIcon = icon(QuickSplitShortcut.SPOTIFY_PKG),
@@ -923,11 +935,16 @@ object WidgetController {
                     initialParamX = params.x
                     initialParamY = params.y
                     dragging = false
+                    pressedState.value = WidgetGestureLogic.pressedTarget(
+                        WidgetGestureLogic.hitTest(event.x, event.y, v.width, v.height),
+                        buttonsState.value,
+                    )
                     // Schedule long-press: if finger stays still for LONG_PRESS_MS,
                     // hide widget until user opens BYDMate. Canceled in ACTION_MOVE
                     // as soon as finger travels past drag threshold, and in ACTION_UP.
                     val runnable = Runnable {
                         if (dragging) return@Runnable
+                        pressedState.value = null
                         prefs.setHiddenUntilAppLaunch(true)
                         detach("long_press_hide")
                         try {
@@ -948,6 +965,7 @@ object WidgetController {
                     val totalDistPx = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toInt()
                     if (!dragging && totalDistPx > thresholdPx) {
                         dragging = true
+                        pressedState.value = null
                         longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
                         longPressRunnable = null
                         showTrashZone(context)
@@ -984,6 +1002,7 @@ object WidgetController {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pressedState.value = null
                     longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
                     longPressRunnable = null
                     val dx = (event.rawX - downX).toInt()

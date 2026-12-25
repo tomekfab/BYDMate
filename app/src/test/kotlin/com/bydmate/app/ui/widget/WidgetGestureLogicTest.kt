@@ -48,4 +48,30 @@ class WidgetGestureLogicTest {
             WidgetGestureLogic.hitTest(x = 10f, y = 10f, viewWidth = 0, viewHeight = 0),
         )
     }
+
+    // --- pressedTarget: which button lights up under the finger ---
+
+    @Test fun `the range area never shows a press`() {
+        assertEquals(null, WidgetGestureLogic.pressedTarget(WidgetTarget.OPEN_APP, WidgetButtonsState()))
+    }
+
+    @Test fun `a ready button shows the press`() {
+        val ready = WidgetButtonsState()
+        assertEquals(WidgetTarget.SPLIT_POCKET_CASTS, WidgetGestureLogic.pressedTarget(WidgetTarget.SPLIT_POCKET_CASTS, ready))
+        assertEquals(WidgetTarget.SPLIT_SPOTIFY, WidgetGestureLogic.pressedTarget(WidgetTarget.SPLIT_SPOTIFY, ready))
+        assertEquals(WidgetTarget.HEAT, WidgetGestureLogic.pressedTarget(WidgetTarget.HEAT, ready))
+        assertEquals(WidgetTarget.HEAT, WidgetGestureLogic.pressedTarget(WidgetTarget.HEAT, ready.copy(heat = HeatButtonState.ON)))
+    }
+
+    @Test fun `a button that would ignore the tap shows no press`() {
+        val buttons = WidgetButtonsState(
+            pocketCasts = SplitButtonState.NOT_INSTALLED,
+            spotify = SplitButtonState.OPENING,
+            heat = HeatButtonState.TURNING_ON,
+        )
+        assertEquals(null, WidgetGestureLogic.pressedTarget(WidgetTarget.SPLIT_POCKET_CASTS, buttons))
+        assertEquals(null, WidgetGestureLogic.pressedTarget(WidgetTarget.SPLIT_SPOTIFY, buttons))
+        assertEquals(null, WidgetGestureLogic.pressedTarget(WidgetTarget.HEAT, buttons))
+        assertEquals(null, WidgetGestureLogic.pressedTarget(WidgetTarget.HEAT, buttons.copy(heat = HeatButtonState.TURNING_OFF)))
+    }
 }

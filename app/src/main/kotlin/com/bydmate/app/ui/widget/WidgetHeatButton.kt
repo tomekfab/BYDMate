@@ -24,10 +24,17 @@ internal object WidgetHeatButton {
         else listOf(LevelFamily.SEAT_HEAT_DRIVER.command(SEAT_LEVEL_ON), WHEEL_ON_COMMAND)
 }
 
+/** What the heat button shows. TURNING_* = the commands are on their way to the car. */
+internal enum class HeatButtonState { OFF, ON, TURNING_ON, TURNING_OFF }
+
 /**
  * State of the heat button. The wheel state comes from [readWheel] (the helper daemon; it is not
- * in the data snapshot), the seat level from the caller's snapshot. After a successful tap the
- * button shows the new state at once, for up to [OPTIMISTIC_MS] or until the car reports it.
+ * in the data snapshot), the seat level from the caller's snapshot.
+ *
+ * A tap is [begin] (at once, on the main thread: the button says "Turning on…" before anything
+ * is sent) and then [send], which takes 1–3 s while the car confirms both commands. After a
+ * successful send the button shows the new state for up to [OPTIMISTIC_MS] or until the car
+ * reports it.
  */
 internal class WidgetHeatToggle(
     private val readWheel: suspend () -> Int?,
@@ -37,6 +44,8 @@ internal class WidgetHeatToggle(
     @Volatile private var wheelState: Int? = null
     @Volatile private var pendingOn: Boolean? = null
     @Volatile private var pendingUntilMs: Long = 0L
+    /** The state a tap asked for while its commands are in flight; null when idle. */
+    @Volatile private var turningOn: Boolean? = null
 
     /** Reads the wheel state again. A failed read leaves the highlight to the seat level. */
     suspend fun refresh() {
@@ -53,21 +62,40 @@ internal class WidgetHeatToggle(
         return pending
     }
 
-    /** Sends the commands for the current state. True when every command went through. */
-    suspend fun tap(seatLevel: Int?): Boolean {
-        val wasOn = isOn(seatLevel)
-        var ok = true
-        for (command in WidgetHeatButton.commandsForTap(wasOn)) {
-            if (!dispatch(command)) ok = false
+    fun state(seatLevel: Int?): HeatButtonState {
+        turningOn?.let { return if (it) HeatButtonState.TURNING_ON else HeatButtonState.TURNING_OFF }
+        return if (isOn(seatLevel)) HeatButtonState.ON else HeatButtonState.OFF
+    }
+
+    /**
+     * Starts a tap: remembers the state it asks for, so [state] shows TURNING_* at once. False
+     * while an earlier tap is still in flight (that tap is not doubled). Main thread only.
+     */
+    fun begin(seatLevel: Int?): Boolean {
+        if (turningOn != null) return false
+        turningOn = !isOn(seatLevel)
+        return true
+    }
+
+    /** Sends the commands of the tap [begin] started. True when every command went through. */
+    suspend fun send(): Boolean {
+        val target = turningOn ?: return false
+        try {
+            var ok = true
+            for (command in WidgetHeatButton.commandsForTap(on = !target)) {
+                if (!dispatch(command)) ok = false
+            }
+            if (ok) {
+                pendingOn = target
+                pendingUntilMs = now() + OPTIMISTIC_MS
+            } else {
+                pendingOn = null
+            }
+            return ok
+        } finally {
+            turningOn = null
+            refresh()
         }
-        if (ok) {
-            pendingOn = !wasOn
-            pendingUntilMs = now() + OPTIMISTIC_MS
-        } else {
-            pendingOn = null
-        }
-        refresh()
-        return ok
     }
 
     companion object {

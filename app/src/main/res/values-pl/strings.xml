@@ -736,12 +736,15 @@
     <string name="widget_button_not_installed">Brak aplikacji</string>
     <string name="widget_button_heat">Ogrzewanie</string>
     <string name="widget_button_heat_on">Grzanie wł.</string>
+    <string name="widget_button_heat_turning_on">Włączam…</string>
+    <string name="widget_button_heat_turning_off">Wyłączam…</string>
     <string name="widget_cd_open_app">Otwórz BYDMate</string>
     <string name="widget_cd_split_pair">Otwórz Waze i %1$s na podzielonym ekranie</string>
     <string name="widget_cd_split_opening">Otwieram Waze i %1$s</string>
     <string name="widget_cd_not_installed">Aplikacja %1$s nie jest zainstalowana</string>
     <string name="widget_cd_heat_off">Włącz ogrzewanie fotela kierowcy i kierownicy</string>
     <string name="widget_cd_heat_on">Ogrzewanie fotela i kierownicy jest włączone. Dotknij, aby wyłączyć</string>
+    <string name="widget_cd_heat_busy">Zmieniam ogrzewanie fotela i kierownicy</string>
     <string name="widget_heat_failed">Nie udało się zmienić ogrzewania fotela i kierownicy</string>
 
     <!-- Dashboard -->

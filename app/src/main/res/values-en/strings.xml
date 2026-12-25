@@ -640,12 +640,15 @@
     <string name="widget_button_not_installed">Not installed</string>
     <string name="widget_button_heat">Seat + wheel</string>
     <string name="widget_button_heat_on">Heat on</string>
+    <string name="widget_button_heat_turning_on">Turning on…</string>
+    <string name="widget_button_heat_turning_off">Turning off…</string>
     <string name="widget_cd_open_app">Open BYDMate</string>
     <string name="widget_cd_split_pair">Open Waze and %1$s in split screen</string>
     <string name="widget_cd_split_opening">Opening Waze and %1$s</string>
     <string name="widget_cd_not_installed">%1$s is not installed</string>
     <string name="widget_cd_heat_off">Turn on driver seat heating and steering wheel heating</string>
     <string name="widget_cd_heat_on">Seat and wheel heating are on. Tap to turn them off</string>
+    <string name="widget_cd_heat_busy">Changing seat and wheel heating</string>
     <string name="widget_heat_failed">Could not change seat and wheel heating</string>
     <string name="dashboard_vehicle_data_offline">No vehicle data</string>
     <string name="dashboard_diplus_offline">DiPlus is not responding</string>
