@@ -21,9 +21,9 @@ Full releases with APKs: <https://github.com/AndyShaman/BYDMate/releases>.
 - Experimental Waze HUD feed, off by default: distance and street from the active Waze window, without an arrow. Unchanged readings expire after 10 seconds. Replay-tested on one Polish, metric route; physical-car behavior remains unverified.
 
 ### Changed
-- Floating widget buttons react at once: a button lights up under your finger, and “Seat + wheel” says “Turning on…” or “Turning off…” with a spinner until the car confirms (1–3 s). Taps in that time are not sent again. The heat highlight checks the steering wheel every 2 s instead of 5 s.
-- The widget's range number now moves in 1 km steps instead of 10 km, so it changes while you drive. The “likely” band keeps 10 km steps.
-- The trace gets a `data-lag` line once a minute while driving: the longest gap between car readings, how old a reading is when the widget shows it, and how often the petrol figure changed. Not yet checked in a car.
+- Floating widget buttons (6.11) react at once: a button lights up under your finger, and “Seat + wheel” says “Turning on…” or “Turning off…” with a spinner until the car confirms (1–3 s). Taps in that time are not sent again. The heat highlight checks the steering wheel every 2 s instead of 5 s.
+- The widget's range number (6.11) now moves in 1 km steps instead of 10 km, so it changes while you drive. The “likely” band keeps 10 km steps.
+- The trace (6.11) gets a `data-lag` line once a minute while driving: the longest gap between car readings, how old a reading is when the widget shows it, and how often the petrol figure changed. Not yet checked in a car.
 - The floating widget is now 316 × 155 dp: the range with its battery and petrol parts (electric cars: battery percent) and this drive on the left, three buttons on the right. A tap on the range opens BYDMate at once; there is no double tap any more. A low 12 V battery replaces the drive line and colours the frame.
 - The floating widget no longer shows voice status; the voice assistant has its own panel.
 - New installs no longer get the starter templates added as disabled rules; add them from Automate → Templates. Existing rules are untouched.
