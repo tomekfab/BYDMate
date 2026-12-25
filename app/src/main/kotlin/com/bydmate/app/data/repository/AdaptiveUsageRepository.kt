@@ -321,7 +321,7 @@ class AdaptiveUsageRepository(
         if (resumed && pendingGap == null && compatible()) {
             pendingGap = PendingGap(id.driveId, profile!!.id, previous?.lastWallTs ?: nativeOpenStartMs, "RESTART")
         }
-        enqueue { if (id.recovered) db.usageCheckpointDao().updateObservation(cp) else db.usageCheckpointDao().insertOpen(cp); lastCheckpointWrite = elapsed() }
+        enqueue(openWrite(cp, recovered = id.recovered))
         publish(); id
     }
     private fun newCheckpoint(id: UsageLegIdentity, start: Long, missing: Boolean) = UsageCheckpointEntity(
@@ -382,7 +382,7 @@ class AdaptiveUsageRepository(
             openedNow = true
             setCheckpoint(newCheckpoint(leg, snapshot.measuredAtWallMs, passiveMissingStart))
             val opened = checkpoint!!
-            pending.event { db.usageCheckpointDao().insertOpen(opened); lastCheckpointWrite = elapsed() }
+            pending.event(openWrite(opened, recovered = false))
             try {
                 diagnosticCapture.recordUsageTracking("drive_open", diagnosticsSession) { flush() }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
@@ -512,6 +512,29 @@ class AdaptiveUsageRepository(
         lastCompletedDrive = CompletedDrive(drive, finalCheckpoint.legId, endWallMs, observedEnd)
         enqueue { db.withTransaction { if (!db.usageCheckpointDao().closeObservation(finalCheckpoint)) noteRejected(finalCheckpoint); UsageRoomReconciler(db).reconcileCheckpoint(finalCheckpoint.driveId, finalCheckpoint.legId, install); com.bydmate.app.data.usage.retryConfirmedGapsForLeg(db, finalCheckpoint, install); pid?.let { completeDrive(it, drive) }; if (gap != null) db.usageCoverageGapDao().insert(gap) } }
         publish()
+    }
+    /** Writes a newly opened leg, then completes the drives that never closed. */
+    private fun openWrite(cp: UsageCheckpointEntity, recovered: Boolean): suspend () -> Unit {
+        val pid = profile?.takeIf { compatible() }?.id
+        return {
+            if (recovered) db.usageCheckpointDao().updateObservation(cp) else db.usageCheckpointDao().insertOpen(cp)
+            lastCheckpointWrite = elapsed()
+            pid?.let { completeEarlierDrives(it, cp.driveId) }
+        }
+    }
+    /**
+     * Completes and learns every earlier drive that never closed. On a DM-i the head unit powers off
+     * with the ignition, so the live ON -> OFF edge that drives [closeDrive] usually never arrives.
+     * [current] is skipped: a restored session reopens under the same drive id. Best effort: one
+     * transaction per drive, and a failure is retried at the next drive open instead of holding up
+     * the leg that is opening.
+     */
+    private suspend fun completeEarlierDrives(pid: String, current: String) {
+        try {
+            db.drivingUsageWindowDao().openDriveIds(pid, current).forEach { drive ->
+                db.withTransaction { completeDrive(pid, drive) }
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* retried at the next drive open */ }
     }
     /** Marks the drive's windows completed and learns the real-range rates from them. */
     private suspend fun completeDrive(pid: String, drive: String) {

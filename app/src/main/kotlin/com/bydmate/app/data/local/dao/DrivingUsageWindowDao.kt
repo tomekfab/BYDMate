@@ -49,6 +49,9 @@ abstract class DrivingUsageWindowDao {
     abstract suspend fun allIds(): List<String>
     @Query("SELECT source, drive_completed AS completed, COUNT(*) AS count, MAX(end_ts) AS latestEndTs FROM driving_usage_windows WHERE profile_id = :profileId GROUP BY source, drive_completed")
     abstract suspend fun windowCounts(profileId: String): List<UsageWindowCount>
+    /** Drives of [profileId] other than [currentDriveId] whose windows were never marked completed. */
+    @Query("SELECT DISTINCT drive_id FROM driving_usage_windows WHERE profile_id = :profileId AND drive_completed = 0 AND drive_id != :currentDriveId")
+    abstract suspend fun openDriveIds(profileId: String, currentDriveId: String): List<String>
     @Query("UPDATE driving_usage_windows SET drive_completed = 1 WHERE profile_id = :profileId AND drive_id = :driveId")
     abstract suspend fun markDriveCompleted(profileId: String, driveId: String): Int
     @Query("DELETE FROM driving_usage_windows WHERE end_ts < :cutoff")

@@ -66,8 +66,9 @@ class AdaptiveUsageRealRangeTest {
     private fun TestScope.repo() = AdaptiveUsageRepository(db, profiles, { "install" }, { t }, { t + 100_000 }, backgroundScope,
         tick = { ticks.receive() }, rates = store, onRange = { ranges += it })
 
-    private fun window(id: String, end: Long, km: Double, profileId: String = pid, completed: Boolean = false) = DrivingUsageWindowEntity(
-        id = id, profileId = profileId, driveId = drive, source = "ELECTRIC", startTs = end - 30_000, endTs = end,
+    @Suppress("LongParameterList") // test fixture with defaults
+    private fun window(id: String, end: Long, km: Double, profileId: String = pid, completed: Boolean = false, driveId: String = drive) = DrivingUsageWindowEntity(
+        id = id, profileId = profileId, driveId = driveId, source = "ELECTRIC", startTs = end - 30_000, endTs = end,
         startMonotonicMs = end - 30_000, endMonotonicMs = end, observationRunId = "run",
         distanceKm = km, observedMs = 600_000, lowKm = km, mediumKm = 0.0, highKm = 0.0, stationaryMs = 0, movingMs = 600_000,
         temperatureMs = 0, socStart = 80, socEnd = 74, minSoc = 74, maxSoc = 80, fuelLiters = 0.0,
@@ -95,6 +96,57 @@ class AdaptiveUsageRealRangeTest {
         assertEquals(22.0, learned.electric.all.learnedKm, 1e-9)
         assertEquals(setOf("w1", "w2"), learned.learnedWindowIds)
         assertEquals(1, learned.learnedDrives)
+        repo.stopRun()
+    }
+
+    @Test fun `a drive cut off by power loss is learned when the next drive opens`() = runTest {
+        confirmedProfile(); store.update { rates() }
+        // The head unit died with the ignition: drive 500 wrote its windows but never closed.
+        db.drivingUsageWindowDao().insert(window("w1", 50_000, 10.0))
+        db.drivingUsageWindowDao().insert(window("w2", 90_000, 12.0))
+        val repo = repo()
+        repo.startRun(); repo.openNative(900, 200_000)
+        val learned = store.get()!!
+        assertEquals(22.0, learned.electric.all.learnedKm, 1e-9)
+        assertEquals(setOf("w1", "w2"), learned.learnedWindowIds)
+        assertTrue(db.drivingUsageWindowDao().all().all { it.driveCompleted })
+        repo.stopRun()
+    }
+
+    @Test fun `a restored drive with the same id is not completed when it reopens`() = runTest {
+        confirmedProfile(); store.update { rates() }
+        db.drivingUsageWindowDao().insert(window("w1", 50_000, 10.0))
+        val repo = repo()
+        repo.startRun(); repo.openNative(500, 100_000, resumed = true)
+        assertEquals(0.0, store.get()!!.electric.all.learnedKm, 0.0)
+        assertFalse(db.drivingUsageWindowDao().all().any { it.driveCompleted })
+        repo.stopRun()
+    }
+
+    @Test fun `an unconfirmed profile does not complete earlier drives`() = runTest {
+        profiles.save(UsageProfile(pid, "install", 1, false, 30, 83.0, 3, null, null, null, UsageConditions.AUTO))
+        store.update { rates() }
+        db.drivingUsageWindowDao().insert(window("w1", 50_000, 10.0))
+        val repo = repo()
+        repo.startRun(); repo.openNative(900, 200_000)
+        assertEquals(0.0, store.get()!!.electric.all.learnedKm, 0.0)
+        assertFalse(db.drivingUsageWindowDao().all().any { it.driveCompleted })
+        repo.stopRun()
+    }
+
+    @Test fun `a failing learn does not block the opening leg and is retried at the next open`() = runTest {
+        confirmedProfile(); store.update { rates() }
+        db.drivingUsageWindowDao().insert(window("w1", 50_000, 10.0))
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_rates BEFORE UPDATE ON settings WHEN NEW.key = 'real_range_rates_v1' BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        val repo = repo()
+        repo.startRun(); repo.openNative(900, 200_000)
+        assertNotNull(db.usageCheckpointDao().findNativeOpenForInstallationAndStart("install", 200_000).singleOrNull())
+        assertFalse(db.drivingUsageWindowDao().all().any { it.driveCompleted })
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_rates")
+        repo.closeDrive(900, 201_000)
+        repo.openNative(1_300, 300_000)
+        assertEquals(10.0, store.get()!!.electric.all.learnedKm, 1e-9)
+        assertTrue(db.drivingUsageWindowDao().all().all { it.driveCompleted })
         repo.stopRun()
     }
 
